@@ -137,9 +137,6 @@ export default function BattlePage() {
       {/* Page Heading */}
       <header className="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
         <div>
-          <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-primary">
-            Hybrid Arena
-          </p>
           <h1 className="font-brand mt-1 text-2xl font-bold tracking-tight text-foreground sm:text-3xl">
             Battle Arena
           </h1>
