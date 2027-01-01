@@ -1,124 +1,10 @@
 "use client";
 
-import { useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
+import { apiRequest } from "@/lib/auth";
 
 const DIFFICULTIES = ["All", "Easy", "Medium", "Hard"];
-
-// Static sample problem set for the Practice page.
-// Replace with API/database data once the backend is connected.
-const PROBLEMS = [
-  {
-    id: "two-sum",
-    title: "Two Sum",
-    description:
-      "Return the indices of two numbers in an array that add up to a given target value.",
-    difficulty: "Easy",
-    topic: "Arrays",
-    acceptance: "53.8%",
-  },
-  {
-    id: "valid-parentheses",
-    title: "Valid Parentheses",
-    description:
-      "Determine whether a string of brackets opens and closes in the correct nested order.",
-    difficulty: "Easy",
-    topic: "Stack & Queue",
-    acceptance: "41.2%",
-  },
-  {
-    id: "group-anagrams",
-    title: "Group Anagrams",
-    description:
-      "Group an array of strings so that words sharing the same letters appear together.",
-    difficulty: "Medium",
-    topic: "Hash Maps",
-    acceptance: "68.5%",
-  },
-  {
-    id: "merge-two-sorted-lists",
-    title: "Merge Two Sorted Lists",
-    description:
-      "Splice two sorted singly linked lists into one sorted list without creating extra nodes.",
-    difficulty: "Easy",
-    topic: "Linked Lists",
-    acceptance: "65.1%",
-  },
-  {
-    id: "longest-substring",
-    title: "Longest Substring Without Repeats",
-    description:
-      "Find the length of the longest contiguous substring that contains no duplicate characters.",
-    difficulty: "Medium",
-    topic: "Strings",
-    acceptance: "35.9%",
-  },
-  {
-    id: "shortest-path-grid",
-    title: "Weighted Grid Shortest Path",
-    description:
-      "Compute the minimum-cost path across an N x M grid with directional movement penalties.",
-    difficulty: "Medium",
-    topic: "Graphs",
-    acceptance: "64.0%",
-  },
-  {
-    id: "level-order-traversal",
-    title: "Binary Tree Level Order",
-    description:
-      "Traverse a binary tree breadth-first and return node values grouped by depth level.",
-    difficulty: "Medium",
-    topic: "Trees",
-    acceptance: "67.4%",
-  },
-  {
-    id: "climbing-stairs",
-    title: "Climbing Stairs",
-    description:
-      "Count how many distinct ways you can reach step N when taking one or two steps at a time.",
-    difficulty: "Easy",
-    topic: "Dynamic Programming",
-    acceptance: "52.9%",
-  },
-  {
-    id: "coin-change",
-    title: "Coin Change",
-    description:
-      "Calculate the fewest number of coins needed to make up a target amount, or -1 if impossible.",
-    difficulty: "Medium",
-    topic: "Dynamic Programming",
-    acceptance: "44.6%",
-  },
-  {
-    id: "merge-k-sorted-lists",
-    title: "Merge K Sorted Lists",
-    description:
-      "Combine K sorted linked lists into a single sorted linked list in optimal time complexity.",
-    difficulty: "Hard",
-    topic: "Linked Lists",
-    acceptance: "53.2%",
-  },
-  {
-    id: "word-ladder-ii",
-    title: "Word Ladder II",
-    description:
-      "Return all shortest transformation sequences from a start word to an end word using a dictionary.",
-    difficulty: "Hard",
-    topic: "Graphs",
-    acceptance: "27.4%",
-  },
-  {
-    id: "binary-tree-max-path",
-    title: "Binary Tree Maximum Path Sum",
-    description:
-      "Find the highest-sum path between any two nodes in a binary tree with positive or negative values.",
-    difficulty: "Hard",
-    topic: "Trees",
-    acceptance: "40.1%",
-  },
-];
-
-const TOPICS = ["All", ...new Set(PROBLEMS.map((problem) => problem.topic))];
 
 const DIFFICULTY_STYLES = {
   Easy: {
@@ -139,24 +25,59 @@ const DIFFICULTY_STYLES = {
 };
 
 export default function PracticePage() {
+  const [problems, setProblems] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedDifficulty, setSelectedDifficulty] = useState("All");
   const [selectedTopic, setSelectedTopic] = useState("All");
 
+  const loadProblems = useCallback(async () => {
+    setLoading(true);
+    setError("");
+
+    try {
+      const data = await apiRequest("/api/problems");
+      setProblems(Array.isArray(data.problems) ? data.problems : []);
+    } catch (err) {
+      setError(err.message || "Could not load problems. Please try again.");
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadProblems();
+  }, [loadProblems]);
+
+  // Topic list comes from the problems that really exist in the database.
+  const topics = useMemo(
+    () => [
+      "All",
+      ...new Set(problems.map((problem) => problem.topic).filter(Boolean)),
+    ],
+    [problems]
+  );
+
   const normalizedQuery = searchQuery.trim().toLowerCase();
 
-  const filteredProblems = PROBLEMS.filter((problem) => {
+  const filteredProblems = problems.filter((problem) => {
+    const title = problem.title || "";
+    const description = problem.description || "";
+    const topic = problem.topic || "";
+
     const matchesDifficulty =
       selectedDifficulty === "All" || problem.difficulty === selectedDifficulty;
 
     const matchesTopic =
-      selectedTopic === "All" || problem.topic === selectedTopic;
+      selectedTopic === "All" || topic === selectedTopic;
 
     const matchesSearch =
       normalizedQuery === "" ||
-      problem.title.toLowerCase().includes(normalizedQuery) ||
-      problem.description.toLowerCase().includes(normalizedQuery) ||
-      problem.topic.toLowerCase().includes(normalizedQuery);
+      title.toLowerCase().includes(normalizedQuery) ||
+      description.toLowerCase().includes(normalizedQuery) ||
+      topic.toLowerCase().includes(normalizedQuery);
 
     return matchesDifficulty && matchesTopic && matchesSearch;
   });
@@ -196,7 +117,7 @@ export default function PracticePage() {
           </strong>{" "}
           of{" "}
           <strong className="font-semibold tabular-nums text-foreground">
-            {PROBLEMS.length}
+            {problems.length}
           </strong>{" "}
           problems
         </div>
@@ -270,7 +191,7 @@ export default function PracticePage() {
           <span className="mr-1 text-xs font-medium text-text-muted">
             Topics:
           </span>
-          {TOPICS.map((topic) => {
+          {topics.map((topic) => {
             const isActive = selectedTopic === topic;
 
             return (
@@ -302,8 +223,29 @@ export default function PracticePage() {
         </div>
       </section>
 
-      {/* 3. Problem Cards Grid (Option 2: Card View) */}
-      {filteredProblems.length > 0 ? (
+      {/* 3. Problem Cards Grid */}
+      {loading ? (
+        <section className="flex items-center justify-center rounded-2xl border border-border bg-surface px-6 py-14">
+          <p className="text-sm text-text-muted">Loading problems...</p>
+        </section>
+      ) : error ? (
+        <section
+          role="alert"
+          className="flex flex-col items-center justify-center rounded-2xl border border-[#FB7185]/45 bg-surface px-6 py-14 text-center"
+        >
+          <h2 className="font-brand text-lg font-bold text-foreground">
+            Could not load problems
+          </h2>
+          <p className="mt-1 text-sm text-text-muted">{error}</p>
+          <button
+            type="button"
+            onClick={loadProblems}
+            className="mt-4 rounded-xl bg-primary px-4 py-2 text-xs font-bold text-background transition-colors duration-150 hover:bg-[#FF9F56]"
+          >
+            Try again
+          </button>
+        </section>
+      ) : filteredProblems.length > 0 ? (
         <section
           aria-label="Coding problems"
           className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 lg:gap-5"
@@ -323,9 +265,11 @@ export default function PracticePage() {
                     >
                       {problem.difficulty}
                     </span>
-                    <span className="rounded-md border border-border bg-surface-secondary px-2 py-0.5 text-[11px] font-medium text-text-muted">
-                      {problem.topic}
-                    </span>
+                    {problem.topic && (
+                      <span className="rounded-md border border-border bg-surface-secondary px-2 py-0.5 text-[11px] font-medium text-text-muted">
+                        {problem.topic}
+                      </span>
+                    )}
                   </div>
 
                   <h2 className="font-brand mt-3 text-lg font-bold tracking-tight text-foreground">
@@ -338,14 +282,14 @@ export default function PracticePage() {
 
                 <div className="flex items-center justify-between gap-3 border-t border-border/70 pt-3.5">
                   <div className="text-xs text-text-muted">
-                    Acceptance{" "}
+                    Reward{" "}
                     <strong className="ml-1 font-semibold tabular-nums text-foreground">
-                      {problem.acceptance}
+                      +{problem.xpReward} XP
                     </strong>
                   </div>
 
                   <Link
-                    href={`/workspace?problem=${problem.id}`}
+                    href={`/workspace?problem=${problem.slug}`}
                     className="inline-flex items-center rounded-xl bg-primary px-4 py-1.5 text-xs font-bold text-background transition-colors duration-150 hover:bg-[#FF9F56]"
                   >
                     Solve →
@@ -354,6 +298,15 @@ export default function PracticePage() {
               </article>
             );
           })}
+        </section>
+      ) : problems.length === 0 ? (
+        <section className="flex flex-col items-center justify-center rounded-2xl border border-border bg-surface px-6 py-14 text-center">
+          <h2 className="font-brand text-lg font-bold text-foreground">
+            No problems yet
+          </h2>
+          <p className="mt-1 text-sm text-text-muted">
+            Problems will show here after they are added to the database.
+          </p>
         </section>
       ) : (
         <section className="flex flex-col items-center justify-center rounded-2xl border border-border bg-surface px-6 py-14 text-center">

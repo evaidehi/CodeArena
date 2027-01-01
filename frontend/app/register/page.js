@@ -3,33 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-
-// Shared temporary mock auth constants (same as Login page and Navbar).
-// Replace with real backend authentication later.
-const AUTH_STORAGE_KEY = "codearena_mock_logged_in";
-const AUTH_CHANGE_EVENT = "codearena-auth-change";
-const MOCK_USERS_KEY = "codearena_mock_users";
-
-// Existing sample usernames and emails used for duplicate-account validation.
-const EXISTING_ACCOUNTS = [
-  { username: "alex_dev", email: "alex@codearena.dev" },
-  { username: "priya_dev", email: "priya@codearena.dev" },
-  { username: "maya_codes", email: "maya@codearena.dev" },
-  { username: "dev_kaito", email: "kaito@codearena.dev" },
-  { username: "rahul_cpp", email: "rahul@codearena.dev" },
-  { username: "sneha_dp", email: "sneha@codearena.dev" },
-];
-
-function readStoredMockUsers() {
-  if (typeof window === "undefined") return [];
-  try {
-    const raw = window.localStorage.getItem(MOCK_USERS_KEY);
-    const parsed = raw ? JSON.parse(raw) : [];
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
-}
+import { apiRequest, saveAuth } from "@/lib/auth";
 
 function PixelBuddyLogo({ className = "h-9 w-10" }) {
   return (
@@ -136,6 +110,8 @@ export default function RegisterPage() {
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [acceptedTerms, setAcceptedTerms] = useState(false);
   const [errors, setErrors] = useState({});
+  const [formError, setFormError] = useState("");
+  const [submitting, setSubmitting] = useState(false);
   const [successMessage, setSuccessMessage] = useState("");
 
   useEffect(() => {
@@ -155,22 +131,22 @@ export default function RegisterPage() {
   function validateForm() {
     const nextErrors = {};
     const trimmedName = fullName.trim();
-    const trimmedUsername = username.trim().toLowerCase();
-    const trimmedEmail = email.trim().toLowerCase();
+    const trimmedUsername = username.trim();
+    const trimmedEmail = email.trim();
 
     if (!trimmedName) {
       nextErrors.fullName = "Please enter your full name.";
     } else if (trimmedName.length < 2) {
       nextErrors.fullName = "Full name must be at least 2 characters.";
+    } else if (trimmedName.length > 100) {
+      nextErrors.fullName = "Full name is too long.";
     }
 
     if (!trimmedUsername) {
       nextErrors.username = "Please choose a username.";
-    } else if (trimmedUsername.length < 3) {
-      nextErrors.username = "Username must be at least 3 characters.";
-    } else if (!/^[a-z0-9_]+$/.test(trimmedUsername)) {
+    } else if (!/^[a-zA-Z0-9_]{3,30}$/.test(trimmedUsername)) {
       nextErrors.username =
-        "Username can only contain letters, numbers, and underscores.";
+        "Username must be 3 to 30 characters and use only letters, numbers and underscore.";
     }
 
     if (!trimmedEmail) {
@@ -181,8 +157,8 @@ export default function RegisterPage() {
 
     if (!password) {
       nextErrors.password = "Please create a password.";
-    } else if (password.length < 6) {
-      nextErrors.password = "Password must be at least 6 characters.";
+    } else if (password.length < 8) {
+      nextErrors.password = "Password must be at least 8 characters.";
     }
 
     if (!confirmPassword) {
@@ -195,54 +171,50 @@ export default function RegisterPage() {
       nextErrors.terms = "You must accept the Terms & Conditions to continue.";
     }
 
-    // Duplicate username / email check against existing sample and mock-registered users
-    const allUsers = [...EXISTING_ACCOUNTS, ...readStoredMockUsers()];
-    if (
-      !nextErrors.username &&
-      allUsers.some((user) => user.username.toLowerCase() === trimmedUsername)
-    ) {
-      nextErrors.username = "That username is already taken.";
-    }
-    if (
-      !nextErrors.email &&
-      allUsers.some((user) => user.email.toLowerCase() === trimmedEmail)
-    ) {
-      nextErrors.email = "An account with this email already exists.";
-    }
-
     return nextErrors;
   }
 
-  function handleSubmit(event) {
+  async function handleSubmit(event) {
     event.preventDefault();
+    setFormError("");
+
     const validationErrors = validateForm();
     setErrors(validationErrors);
     if (Object.keys(validationErrors).length > 0) return;
 
-    const newUser = {
-      fullName: fullName.trim(),
-      username: username.trim().toLowerCase(),
-      email: email.trim().toLowerCase(),
-      password,
-    };
+    setSubmitting(true);
+    try {
+      const data = await apiRequest("/api/auth/register", {
+        method: "POST",
+        body: {
+          fullName: fullName.trim(),
+          username: username.trim(),
+          email: email.trim().toLowerCase(),
+          password,
+        },
+      });
 
-    // Save temporary mock user and set logged-in state using the shared auth key.
-    const storedUsers = readStoredMockUsers();
-    window.localStorage.setItem(
-      MOCK_USERS_KEY,
-      JSON.stringify([...storedUsers, newUser])
-    );
-    window.sessionStorage.removeItem(AUTH_STORAGE_KEY);
-    window.localStorage.setItem(AUTH_STORAGE_KEY, "true");
-    window.dispatchEvent(new Event(AUTH_CHANGE_EVENT));
+      // The backend logs the new user in right away by returning a token.
+      saveAuth(data, true);
+      setSuccessMessage(
+        `Welcome to CodeArena, ${data.user.fullName || data.user.username}! Your account is ready. Redirecting to Dashboard...`
+      );
 
-    setSuccessMessage(
-      `Welcome to CodeArena, ${newUser.fullName}! Your mock account is ready. Redirecting to Dashboard...`
-    );
-
-    redirectTimerRef.current = setTimeout(() => {
-      router.push("/");
-    }, 800);
+      redirectTimerRef.current = setTimeout(() => {
+        router.push("/");
+      }, 900);
+    } catch (error) {
+      const message = error.message;
+      if (/email/i.test(message)) {
+        setErrors((prev) => ({ ...prev, email: message }));
+      } else if (/username/i.test(message)) {
+        setErrors((prev) => ({ ...prev, username: message }));
+      } else {
+        setFormError(message);
+      }
+    } finally {
+      setSubmitting(false);
+    }
   }
 
   return (
@@ -311,10 +283,6 @@ export default function RegisterPage() {
                 </h1>
                 <p className="mt-1.5 text-sm text-text-muted">
                   {successMessage}
-                </p>
-                <p className="mt-2 text-xs text-text-muted">
-                  Note: This uses temporary frontend state only — no backend
-                  database or real authentication is connected.
                 </p>
               </div>
 
@@ -477,7 +445,7 @@ export default function RegisterPage() {
                           clearFieldError("password");
                           clearFieldError("confirmPassword");
                         }}
-                        placeholder="Min 6 characters"
+                        placeholder="Min 8 characters"
                         aria-invalid={Boolean(errors.password)}
                         aria-describedby={
                           errors.password ? "reg-password-error" : undefined
@@ -598,11 +566,21 @@ export default function RegisterPage() {
                   )}
                 </div>
 
+                {formError && (
+                  <p
+                    role="alert"
+                    className="rounded-xl border border-[#FB7185]/40 bg-[#FB7185]/10 px-3.5 py-2.5 text-xs font-medium text-[#FB7185]"
+                  >
+                    {formError}
+                  </p>
+                )}
+
                 <button
                   type="submit"
-                  className="inline-flex h-11 w-full items-center justify-center rounded-xl bg-primary text-sm font-bold text-background transition-colors duration-150 hover:bg-[#FF9F56]"
+                  disabled={submitting}
+                  className="inline-flex h-11 w-full items-center justify-center rounded-xl bg-primary text-sm font-bold text-background transition-colors duration-150 hover:bg-[#FF9F56] disabled:cursor-not-allowed disabled:opacity-60"
                 >
-                  Create Account
+                  {submitting ? "Creating account..." : "Create Account"}
                 </button>
               </form>
 
@@ -614,11 +592,6 @@ export default function RegisterPage() {
                 >
                   Login
                 </Link>
-              </p>
-
-              <p className="mt-3 text-center text-[11px] text-text-muted">
-                Demo preview only — accounts are stored temporarily in your
-                browser (no backend connected).
               </p>
             </div>
           )}

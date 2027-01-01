@@ -1,0 +1,457 @@
+// Runs the student's code on all test cases (visible and hidden) using Judge0.
+// Judge0 returns the real verdict. AI review does not decide pass or fail.
+
+const pool = require("../config/db");
+const { buildProgram } = require("./judgeWrappers");
+const { getReferenceSolution } = require("./referenceSolutions");
+
+// Preferred Judge0 language ids, newest first. The first one that the running
+// Judge0 supports is used.
+const LANGUAGE_PREFS = {
+    javascript: [102, 97, 93, 63],
+    python: [113, 109, 100, 92, 71],
+    cpp: [105, 54],
+    java: [91, 62]
+};
+
+const PENDING_STATUS_IDS = [1, 2];
+const POLL_INTERVAL_MS = 700;
+const MAX_WAIT_MS = 45000;
+const REQUEST_TIMEOUT_MS = 15000;
+
+function makeError(code, message) {
+    const error = new Error(message);
+    error.code = code;
+    return error;
+}
+
+function getConfig() {
+    const baseUrl = (process.env.JUDGE0_URL || "http://localhost:2358").replace(/\/+$/, "");
+    const headers = { "Content-Type": "application/json" };
+    if (process.env.JUDGE0_AUTH_TOKEN) {
+        headers["X-Auth-Token"] = process.env.JUDGE0_AUTH_TOKEN;
+    }
+    return { baseUrl, headers };
+}
+
+async function judgeRequest(url, options) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+
+    let response;
+    try {
+        response = await fetch(url, { ...options, signal: controller.signal });
+    } catch (error) {
+        throw makeError(
+            "JUDGE_UNAVAILABLE",
+            error.name === "AbortError" ? "Judge0 did not answer in time" : "Could not reach Judge0"
+        );
+    } finally {
+        clearTimeout(timer);
+    }
+
+    if (!response.ok) {
+        const body = await response.text().catch(() => "");
+        throw makeError("JUDGE_ERROR", `Judge0 returned ${response.status}: ${body.slice(0, 200)}`);
+    }
+
+    return response.json().catch(() => null);
+}
+
+// Finds the best language id that this Judge0 instance supports.
+async function resolveLanguageIds() {
+    const { baseUrl, headers } = getConfig();
+    const languages = await judgeRequest(`${baseUrl}/languages`, { method: "GET", headers });
+
+    if (!Array.isArray(languages)) {
+        throw makeError("JUDGE_ERROR", "Judge0 returned an unreadable language list");
+    }
+
+    const available = new Set(languages.map((item) => Number(item.id)));
+    const resolved = {};
+
+    for (const [language, prefs] of Object.entries(LANGUAGE_PREFS)) {
+        const found = prefs.find((id) => available.has(id));
+        if (found) resolved[language] = found;
+    }
+
+    return resolved;
+}
+
+function normalizeOutput(value) {
+    return String(value === null || value === undefined ? "" : value)
+        .replace(/\r\n/g, "\n")
+        .trim();
+}
+
+function firstLines(text, maxLength) {
+    const clean = normalizeOutput(text);
+    if (!clean) return "";
+    return clean.slice(0, maxLength);
+}
+
+async function submitAndPollBatch(submissions) {
+    const { baseUrl, headers } = getConfig();
+    const created = await judgeRequest(`${baseUrl}/submissions/batch?base64_encoded=false`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ submissions })
+    });
+
+    const tokens = Array.isArray(created)
+        ? created.map((item) => item && item.token).filter(Boolean)
+        : [];
+
+    if (tokens.length !== submissions.length) {
+        throw makeError("JUDGE_ERROR", "Judge0 did not accept the batch");
+    }
+
+    const deadline = Date.now() + MAX_WAIT_MS;
+
+    while (Date.now() < deadline) {
+        const polled = await judgeRequest(
+            `${baseUrl}/submissions/batch?tokens=${encodeURIComponent(tokens.join(","))}&base64_encoded=false`,
+            { method: "GET", headers }
+        );
+
+        const batch = polled && Array.isArray(polled.submissions) ? polled.submissions : null;
+        if (!batch || batch.length !== tokens.length) {
+            throw makeError("JUDGE_ERROR", "Judge0 returned an unreadable batch");
+        }
+
+        const allDone = batch.every(
+            (item) => item && item.status && !PENDING_STATUS_IDS.includes(Number(item.status.id))
+        );
+
+        if (allDone) {
+            return batch;
+        }
+
+        await new Promise((resolve) => setTimeout(resolve, POLL_INTERVAL_MS));
+    }
+
+    throw makeError("JUDGE_ERROR", "Judge0 took too long to check the code");
+}
+
+function verdictFromStatusId(statusId) {
+    if (statusId === 6) return "Compile Error";
+    if (statusId === 5) return "Time Limit Exceeded";
+    if (statusId >= 7 && statusId <= 14) return "Runtime Error";
+    return null;
+}
+
+// Runs code on either a custom input (against the backend reference solution)
+// or the problem's visible sample test cases. Does not save a submission or award XP.
+async function runSample({ problem, code, language, customInput }) {
+    const program = buildProgram(problem.slug, language, code);
+    if (!program) {
+        throw makeError("UNSUPPORTED", "This problem does not have a real code checker yet.");
+    }
+
+    const languageIds = await resolveLanguageIds();
+    const languageId = languageIds[language];
+    if (!languageId) {
+        throw makeError("JUDGE_ERROR", `Judge0 does not support ${language} right now`);
+    }
+
+    const hasCustom = typeof customInput === "string" && customInput.trim().length > 0;
+
+    if (hasCustom) {
+        const refCode = getReferenceSolution(problem.slug);
+        if (!refCode) {
+            throw makeError("UNSUPPORTED", "This problem does not have a reference solution yet.");
+        }
+
+        const refProgram = buildProgram(problem.slug, "javascript", refCode);
+        const refLangId = languageIds.javascript;
+        if (!refProgram || !refLangId) {
+            throw makeError("JUDGE_ERROR", "Reference checker is unavailable right now.");
+        }
+
+        const results = await submitAndPollBatch([
+            {
+                language_id: languageId,
+                source_code: program,
+                stdin: customInput,
+                cpu_time_limit: 2,
+                wall_time_limit: 5,
+                memory_limit: 128000
+            },
+            {
+                language_id: refLangId,
+                source_code: refProgram,
+                stdin: customInput,
+                cpu_time_limit: 2,
+                wall_time_limit: 5,
+                memory_limit: 128000
+            }
+        ]);
+
+        const userResult = results[0];
+        const refResult = results[1];
+
+        const refStatusId = Number(refResult && refResult.status && refResult.status.id);
+        const refOutput = normalizeOutput(refResult && refResult.stdout);
+        const badInput = refStatusId !== 3 || !refOutput;
+        const expected = badInput ? null : refOutput;
+
+        const userStatusId = Number(userResult && userResult.status && userResult.status.id);
+        const userOutput = normalizeOutput(userResult && userResult.stdout);
+        const time = Math.round((Number(userResult && userResult.time) || 0) * 1000) / 1000;
+        const memory = Number(userResult && userResult.memory) || 0;
+
+        let compileMessage = "";
+        let runtimeMessage = "";
+        if (userStatusId === 6) {
+            compileMessage = firstLines(userResult.compile_output || userResult.message, 600);
+        } else if (userStatusId >= 7 && userStatusId <= 14) {
+            runtimeMessage = firstLines(userResult.stderr || userResult.message, 400);
+        }
+
+        const errorVerdict = verdictFromStatusId(userStatusId);
+        const passed = !badInput && !errorVerdict && userOutput === expected;
+
+        let verdict = passed ? "Accepted" : "Wrong Answer";
+        if (errorVerdict) verdict = errorVerdict;
+        else if (badInput) verdict = "Check the input format";
+
+        return {
+            isCustom: true,
+            verdict,
+            passed,
+            passedCount: passed ? 1 : 0,
+            totalCount: 1,
+            time,
+            memory,
+            compileMessage,
+            runtimeMessage,
+            message: badInput
+                ? "Check the input format"
+                : passed
+                    ? "Custom testcase passed."
+                    : errorVerdict || "Your output does not match expected output.",
+            results: [
+                {
+                    id: "custom",
+                    label: "Custom Testcase",
+                    input: customInput,
+                    expected,
+                    output: userOutput,
+                    passed,
+                    error: compileMessage || runtimeMessage || (badInput ? "Check the input format" : "")
+                }
+            ]
+        };
+    }
+
+    const caseResult = await pool.query(
+        `SELECT id, input, expected_output
+         FROM test_cases
+         WHERE problem_id = $1 AND is_hidden = FALSE
+         ORDER BY order_index ASC NULLS LAST, id ASC`,
+        [problem.id]
+    );
+
+    const testCases = caseResult.rows;
+    if (testCases.length === 0) {
+        throw makeError("UNSUPPORTED", "This problem has no sample test cases yet.");
+    }
+
+    const results = await submitAndPollBatch(
+        testCases.map((testCase) => ({
+            language_id: languageId,
+            source_code: program,
+            stdin: testCase.input,
+            expected_output: testCase.expected_output,
+            cpu_time_limit: 2,
+            wall_time_limit: 5,
+            memory_limit: 128000
+        }))
+    );
+
+    let passedCount = 0;
+    let maxTime = 0;
+    let maxMemory = 0;
+    let compileMessage = "";
+    let runtimeMessage = "";
+    let firstErrorVerdict = null;
+
+    const itemResults = results.map((result, index) => {
+        const testCase = testCases[index];
+        const statusId = Number(result && result.status && result.status.id);
+        const time = Number(result && result.time) || 0;
+        const memory = Number(result && result.memory) || 0;
+
+        if (time > maxTime) maxTime = time;
+        if (memory > maxMemory) maxMemory = memory;
+
+        const errorVerdict = verdictFromStatusId(statusId);
+        if (errorVerdict && !firstErrorVerdict) firstErrorVerdict = errorVerdict;
+
+        if (statusId === 6 && !compileMessage) {
+            compileMessage = firstLines(result.compile_output || result.message, 600);
+        } else if (statusId >= 7 && statusId <= 14 && !runtimeMessage) {
+            runtimeMessage = firstLines(result.stderr || result.message, 400);
+        }
+
+        const output = normalizeOutput(result && result.stdout);
+        const expected = normalizeOutput(testCase.expected_output);
+        const ok = !errorVerdict && output === expected;
+        if (ok) passedCount += 1;
+
+        return {
+            id: testCase.id,
+            label: `Case ${index + 1}`,
+            input: testCase.input,
+            expected,
+            output,
+            passed: ok,
+            error: errorVerdict || ""
+        };
+    });
+
+    const allPassed = passedCount === testCases.length && !firstErrorVerdict;
+    const verdict = firstErrorVerdict || (allPassed ? "Accepted" : "Wrong Answer");
+
+    return {
+        isCustom: false,
+        verdict,
+        passed: allPassed,
+        passedCount,
+        totalCount: testCases.length,
+        time: Math.round(maxTime * 1000) / 1000,
+        memory: maxMemory,
+        compileMessage,
+        runtimeMessage,
+        message: allPassed
+            ? "All sample test cases passed."
+            : firstErrorVerdict || "Some sample test cases failed.",
+        results: itemResults
+    };
+}
+
+// Runs code against every test case of the problem. Returns the real verdict.
+async function runJudge({ problem, code, language }) {
+    const program = buildProgram(problem.slug, language, code);
+    if (!program) {
+        throw makeError("UNSUPPORTED", "This problem does not have a real code checker yet.");
+    }
+
+    const caseResult = await pool.query(
+        `SELECT input, expected_output, is_hidden
+         FROM test_cases
+         WHERE problem_id = $1
+         ORDER BY is_hidden ASC, order_index ASC NULLS LAST, id ASC`,
+        [problem.id]
+    );
+
+    const testCases = caseResult.rows;
+    if (testCases.length === 0) {
+        throw makeError("UNSUPPORTED", "This problem has no test cases yet.");
+    }
+
+    const languageIds = await resolveLanguageIds();
+    const languageId = languageIds[language];
+    if (!languageId) {
+        throw makeError("JUDGE_ERROR", `Judge0 does not support ${language} right now`);
+    }
+
+    const results = await submitAndPollBatch(
+        testCases.map((testCase) => ({
+            language_id: languageId,
+            source_code: program,
+            stdin: testCase.input,
+            expected_output: testCase.expected_output,
+            cpu_time_limit: 2,
+            wall_time_limit: 5,
+            memory_limit: 128000
+        }))
+    );
+
+    let passed = 0;
+    let maxTime = 0;
+    let maxMemory = 0;
+    let compileMessage = "";
+    let runtimeMessage = "";
+    let failedTest = null;
+    let hiddenFailed = false;
+    let hasTimeLimit = false;
+    let hasRuntimeError = false;
+    let hasCompileError = false;
+
+    results.forEach((result, index) => {
+        const testCase = testCases[index];
+        const statusId = Number(result && result.status && result.status.id);
+        const time = Number(result && result.time) || 0;
+        const memory = Number(result && result.memory) || 0;
+
+        if (time > maxTime) maxTime = time;
+        if (memory > maxMemory) maxMemory = memory;
+
+        if (statusId === 6) {
+            hasCompileError = true;
+            if (!compileMessage) compileMessage = firstLines(result.compile_output || result.message, 600);
+            return;
+        }
+        if (statusId === 5) {
+            hasTimeLimit = true;
+            return;
+        }
+        if (statusId >= 7 && statusId <= 12) {
+            hasRuntimeError = true;
+            if (!runtimeMessage) runtimeMessage = firstLines(result.stderr || result.message, 400);
+            return;
+        }
+        if (statusId === 13 || statusId === 14) {
+            hasRuntimeError = true;
+            if (!runtimeMessage) runtimeMessage = firstLines(result.message, 400);
+            return;
+        }
+
+        const output = normalizeOutput(result.stdout);
+        const expected = normalizeOutput(testCase.expected_output);
+        const ok = output === expected;
+
+        if (ok) {
+            passed += 1;
+            return;
+        }
+
+        if (testCase.is_hidden) {
+            hiddenFailed = true;
+        } else if (!failedTest) {
+            failedTest = {
+                index,
+                input: testCase.input,
+                expected,
+                got: output
+            };
+        }
+    });
+
+    let verdict = "Accepted";
+    if (hasCompileError) {
+        verdict = "Compile Error";
+    } else if (hasTimeLimit) {
+        verdict = "Time Limit Exceeded";
+    } else if (hasRuntimeError) {
+        verdict = "Runtime Error";
+    } else if (passed !== testCases.length) {
+        verdict = "Wrong Answer";
+    }
+
+    return {
+        verdict,
+        accepted: verdict === "Accepted",
+        passed,
+        total: testCases.length,
+        time: Math.round(maxTime * 1000) / 1000,
+        memory: maxMemory,
+        compileMessage,
+        runtimeMessage,
+        failedTest,
+        hiddenFailed
+    };
+}
+
+module.exports = { runJudge, runSample };

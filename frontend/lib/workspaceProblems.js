@@ -71,60 +71,28 @@ export const WORKSPACE_PROBLEMS = [
  * @return {number[]}
  */
 function twoSum(nums, target) {
-  const seen = new Map();
-
-  for (let i = 0; i < nums.length; i++) {
-    const need = target - nums[i];
-    if (seen.has(need)) {
-      return [seen.get(need), i];
-    }
-    seen.set(nums[i], i);
-  }
-
+  // Write your solution here
   return [];
 }
 `,
       python: `def two_sum(nums, target):
-    seen = {}
-    for i, num in enumerate(nums):
-        need = target - num
-        if need in seen:
-            return [seen[need], i]
-        seen[num] = i
+    # Write your solution here
     return []
 `,
-      cpp: `#include <unordered_map>
-#include <vector>
+      cpp: `#include <vector>
 using namespace std;
 
 class Solution {
 public:
     vector<int> twoSum(vector<int>& nums, int target) {
-        unordered_map<int, int> seen;
-        for (int i = 0; i < nums.size(); i++) {
-            int need = target - nums[i];
-            if (seen.count(need)) {
-                return {seen[need], i};
-            }
-            seen[nums[i]] = i;
-        }
+        // Write your solution here
         return {};
     }
 };
 `,
-      java: `import java.util.HashMap;
-import java.util.Map;
-
-class Solution {
+      java: `class Solution {
     public int[] twoSum(int[] nums, int target) {
-        Map<Integer, Integer> seen = new HashMap<>();
-        for (int i = 0; i < nums.length; i++) {
-            int need = target - nums[i];
-            if (seen.containsKey(need)) {
-                return new int[] { seen.get(need), i };
-            }
-            seen.put(nums[i], i);
-        }
+        // Write your solution here
         return new int[] {};
     }
 }
@@ -170,66 +138,29 @@ class Solution {
     ],
     starterCode: {
       javascript: `function isValid(s) {
-  const pairs = { ")": "(", "]": "[", "}": "{" };
-  const stack = [];
-
-  for (const ch of s) {
-    if (ch in pairs) {
-      if (stack.pop() !== pairs[ch]) return false;
-    } else {
-      stack.push(ch);
-    }
-  }
-
-  return stack.length === 0;
+  // Write your solution here
+  return false;
 }
 `,
       python: `def is_valid(s: str) -> bool:
-    pairs = {")": "(", "]": "[", "}": "{"}
-    stack = []
-    for ch in s:
-        if ch in pairs:
-            if not stack or stack.pop() != pairs[ch]:
-                return False
-        else:
-            stack.append(ch)
-    return len(stack) == 0
+    # Write your solution here
+    return False
 `,
-      cpp: `#include <stack>
-#include <string>
+      cpp: `#include <string>
 using namespace std;
 
 class Solution {
 public:
     bool isValid(string s) {
-        stack<char> st;
-        for (char c : s) {
-            if (c == '(' || c == '[' || c == '{') st.push(c);
-            else {
-                if (st.empty()) return false;
-                char top = st.top(); st.pop();
-                if ((c == ')' && top != '(') ||
-                    (c == ']' && top != '[') ||
-                    (c == '}' && top != '{')) return false;
-            }
-        }
-        return st.empty();
+        // Write your solution here
+        return false;
     }
 };
 `,
-      java: `import java.util.ArrayDeque;
-import java.util.Deque;
-
-class Solution {
+      java: `class Solution {
     public boolean isValid(String s) {
-        Deque<Character> stack = new ArrayDeque<>();
-        for (char c : s.toCharArray()) {
-            if (c == '(') stack.push(')');
-            else if (c == '[') stack.push(']');
-            else if (c == '{') stack.push('}');
-            else if (stack.isEmpty() || stack.pop() != c) return false;
-        }
-        return stack.isEmpty();
+        // Write your solution here
+        return false;
     }
 }
 `,
@@ -378,64 +309,29 @@ class Solution {
     ],
     starterCode: {
       javascript: `function coinChange(coins, amount) {
-  const dp = Array(amount + 1).fill(Infinity);
-  dp[0] = 0;
-
-  for (let x = 1; x <= amount; x++) {
-    for (const coin of coins) {
-      if (x - coin >= 0) {
-        dp[x] = Math.min(dp[x], dp[x - coin] + 1);
-      }
-    }
-  }
-
-  return dp[amount] === Infinity ? -1 : dp[amount];
+  // Write your solution here
+  return -1;
 }
 `,
       python: `def coin_change(coins, amount):
-    dp = [float("inf")] * (amount + 1)
-    dp[0] = 0
-    for x in range(1, amount + 1):
-        for coin in coins:
-            if x - coin >= 0:
-                dp[x] = min(dp[x], dp[x - coin] + 1)
-    return -1 if dp[amount] == float("inf") else dp[amount]
+    # Write your solution here
+    return -1
 `,
-      cpp: `#include <algorithm>
-#include <vector>
+      cpp: `#include <vector>
 using namespace std;
 
 class Solution {
 public:
     int coinChange(vector<int>& coins, int amount) {
-        vector<int> dp(amount + 1, amount + 1);
-        dp[0] = 0;
-        for (int x = 1; x <= amount; x++) {
-            for (int coin : coins) {
-                if (x - coin >= 0) {
-                    dp[x] = min(dp[x], dp[x - coin] + 1);
-                }
-            }
-        }
-        return dp[amount] > amount ? -1 : dp[amount];
+        // Write your solution here
+        return -1;
     }
 };
 `,
-      java: `import java.util.Arrays;
-
-class Solution {
+      java: `class Solution {
     public int coinChange(int[] coins, int amount) {
-        int[] dp = new int[amount + 1];
-        Arrays.fill(dp, amount + 1);
-        dp[0] = 0;
-        for (int x = 1; x <= amount; x++) {
-            for (int coin : coins) {
-                if (x - coin >= 0) {
-                    dp[x] = Math.min(dp[x], dp[x - coin] + 1);
-                }
-            }
-        }
-        return dp[amount] > amount ? -1 : dp[amount];
+        // Write your solution here
+        return -1;
     }
 }
 `,

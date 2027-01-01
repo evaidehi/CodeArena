@@ -1,19 +1,60 @@
 "use client";
 
-import { Suspense, useEffect, useRef, useState } from "react";
+import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import {
-  LANGUAGES,
-  WORKSPACE_PROBLEMS,
-  findProblemIndex,
-} from "@/lib/workspaceProblems";
+import { LANGUAGES } from "@/lib/workspaceProblems";
+import { apiRequest, getToken } from "@/lib/auth";
 
 const DIFFICULTY_BADGE = {
   Easy: "border-success/40 bg-success/15 text-success",
   Medium: "border-secondary/40 bg-secondary/15 text-secondary",
   Hard: "border-[#FB7185]/40 bg-[#FB7185]/15 text-[#FB7185]",
 };
+
+const SCORE_STYLES = (score) => {
+  if (score >= 80) return { text: "text-success", bar: "bg-success" };
+  if (score >= 50) return { text: "text-secondary", bar: "bg-secondary" };
+  return { text: "text-[#FB7185]", bar: "bg-[#FB7185]" };
+};
+
+const LANGUAGE_LABELS = {
+  javascript: "JavaScript",
+  python: "Python",
+  cpp: "C++",
+  java: "Java",
+};
+
+function languageLabel(id) {
+  return LANGUAGE_LABELS[id] || id || "Unknown language";
+}
+
+function formatSubmittedAt(value) {
+  if (!value) return "Unknown time";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "Unknown time";
+  return date.toLocaleString(undefined, {
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+function formatTimeMs(ms) {
+  if (ms === null || ms === undefined || Number.isNaN(Number(ms))) return "—";
+  const value = Number(ms);
+  if (value < 1000) return `${Math.round(value)} ms`;
+  return `${(value / 1000).toFixed(2)} s`;
+}
+
+function formatMemoryKb(kb) {
+  if (kb === null || kb === undefined || Number.isNaN(Number(kb))) return "—";
+  const value = Number(kb);
+  if (value >= 1024) return `${(value / 1024).toFixed(1)} MB`;
+  return `${Math.round(value)} KB`;
+}
 
 function WorkspaceContent() {
   const router = useRouter();
@@ -24,26 +65,36 @@ function WorkspaceContent() {
   const contestParam = searchParams.get("contest");
   const roomParam = searchParams.get("room");
 
-  const problemIndex = findProblemIndex(problemParam);
-  const problem = WORKSPACE_PROBLEMS[problemIndex];
-  const prevProblem = WORKSPACE_PROBLEMS[problemIndex - 1] ?? null;
-  const nextProblem = WORKSPACE_PROBLEMS[problemIndex + 1] ?? null;
+  // Real data from the backend
+  const [problemList, setProblemList] = useState([]);
+  const [problem, setProblem] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
 
   const [language, setLanguage] = useState("javascript");
-  // Store code per `${problemId}:${lang}` so edits persist when switching tabs
+  // Store code per `${slug}:${lang}` so edits persist when switching tabs
   const [codeByKey, setCodeByKey] = useState({});
   const [copied, setCopied] = useState(false);
 
   // Left panel UI state
+  const [leftTab, setLeftTab] = useState("description"); // "description" | "ai"
   const [hintsOpen, setHintsOpen] = useState(false);
-  const [aiResponse, setAiResponse] = useState(null);
+
+  // AI analysis state
+  const [analysis, setAnalysis] = useState(null);
+  const [analysisLoading, setAnalysisLoading] = useState(false);
+  const [analysisError, setAnalysisError] = useState("");
+
+  // Past submissions of the logged-in user (left "Submissions" tab)
+  const [submissions, setSubmissions] = useState([]);
+  const [submissionsLoading, setSubmissionsLoading] = useState(false);
+  const [submissionsError, setSubmissionsError] = useState("");
 
   // Bottom results panel state
   const [bottomTab, setBottomTab] = useState("cases"); // "cases" | "custom" | "output"
   const [activeCaseIndex, setActiveCaseIndex] = useState(0);
   const [customInput, setCustomInput] = useState("");
   const [executionResult, setExecutionResult] = useState(null);
-  const [submissionStatus, setSubmissionStatus] = useState(null);
   const [isRunning, setIsRunning] = useState(false);
 
   // Resizable split panel state (percentage width of left panel on desktop)
@@ -51,25 +102,92 @@ function WorkspaceContent() {
   const splitContainerRef = useRef(null);
   const draggingRef = useRef(false);
   const lineGutterRef = useRef(null);
+  const runRef = useRef(null);
+  const submitRef = useRef(null);
 
-  // Optional Focus Mode state (never forced during normal practice)
+  // Optional Focus Mode state
   const [focusMode, setFocusMode] = useState(false);
   const [focusWarnings, setFocusWarnings] = useState(0);
   const [warningBanner, setWarningBanner] = useState("");
   const [fullscreenNote, setFullscreenNote] = useState("");
   const wasAwayRef = useRef(false);
 
-  const editorKey = `${problem.id}:${language}`;
-  const currentCode =
-    codeByKey[editorKey] ?? problem.starterCode[language] ?? "";
-  const activeLanguageMeta =
-    LANGUAGES.find((item) => item.id === language) ?? LANGUAGES[0];
-  const lineCount = Math.max(12, currentCode.split("\n").length);
-  const safeCaseIndex = Math.min(
-    activeCaseIndex,
-    problem.testCases.length - 1
-  );
-  const activeCase = problem.testCases[safeCaseIndex];
+  const loadWorkspace = useCallback(async () => {
+    setLoading(true);
+    setError("");
+
+    try {
+      const listData = await apiRequest("/api/problems");
+      const list = Array.isArray(listData.problems) ? listData.problems : [];
+      setProblemList(list);
+
+      if (list.length === 0) {
+        setProblem(null);
+        return;
+      }
+
+      const wantedSlug = problemParam || list[0].slug;
+      const detailData = await apiRequest(
+        `/api/problems/${encodeURIComponent(wantedSlug)}`
+      );
+      setProblem(detailData.problem);
+
+      if (!problemParam) {
+        router.replace(`/workspace?problem=${detailData.problem.slug}`);
+      }
+    } catch (err) {
+      setError(err.message || "Could not load this problem. Please try again.");
+    } finally {
+      setLoading(false);
+    }
+  }, [problemParam, router]);
+
+  useEffect(() => {
+    loadWorkspace();
+  }, [loadWorkspace]);
+
+  const loadSubmissions = useCallback(async () => {
+    const token = getToken();
+    if (!token) {
+      setSubmissions([]);
+      setSubmissionsError("Please log in to see your past submissions.");
+      return;
+    }
+
+    setSubmissionsLoading(true);
+    setSubmissionsError("");
+
+    try {
+      const data = await apiRequest("/api/submissions", { token });
+      setSubmissions(Array.isArray(data.submissions) ? data.submissions : []);
+    } catch (err) {
+      setSubmissions([]);
+      setSubmissionsError(
+        err.message || "Could not load your submissions. Please try again."
+      );
+    } finally {
+      setSubmissionsLoading(false);
+    }
+  }, []);
+
+  // Load past submissions whenever the Submissions tab is opened.
+  useEffect(() => {
+    if (leftTab === "submissions") {
+      loadSubmissions();
+    }
+  }, [leftTab, loadSubmissions]);
+
+  // Clear AI analysis and result state when the problem changes
+  useEffect(() => {
+    setAnalysis(null);
+    setAnalysisError("");
+    setLeftTab("description");
+    setHintsOpen(false);
+    setActiveCaseIndex(0);
+    setExecutionResult(null);
+    setBottomTab("cases");
+    setCustomInput("");
+  }, [problemParam]);
 
   // Handle mouse drag for resizing left & right panels on desktop
   useEffect(() => {
@@ -147,14 +265,107 @@ function WorkspaceContent() {
     document.body.style.cursor = "col-resize";
   }
 
+  // Keyboard shortcuts: Ctrl/Cmd + ' runs the code, Ctrl/Cmd + Enter submits it.
+  useEffect(() => {
+    const handleShortcut = (event) => {
+      if (!event.ctrlKey && !event.metaKey) return;
+
+      if (event.key === "Enter") {
+        event.preventDefault();
+        if (submitRef.current) submitRef.current();
+      } else if (event.key === "'") {
+        event.preventDefault();
+        if (runRef.current) runRef.current();
+      }
+    };
+
+    window.addEventListener("keydown", handleShortcut);
+    return () => window.removeEventListener("keydown", handleShortcut);
+  }, []);
+
+  if (loading) {
+    return (
+      <main className="flex flex-1 items-center justify-center p-8 text-sm text-text-muted">
+        Loading workspace...
+      </main>
+    );
+  }
+
+  if (error) {
+    return (
+      <main className="flex flex-1 items-center justify-center p-6">
+        <section
+          role="alert"
+          className="flex w-full max-w-md flex-col items-center rounded-2xl border border-[#FB7185]/45 bg-surface px-6 py-10 text-center"
+        >
+          <h1 className="font-brand text-lg font-bold text-foreground">
+            Could not load this problem
+          </h1>
+          <p className="mt-1 text-sm text-text-muted">{error}</p>
+          <button
+            type="button"
+            onClick={loadWorkspace}
+            className="mt-4 rounded-xl bg-primary px-4 py-2 text-xs font-bold text-background transition-colors hover:bg-[#FF9F56]"
+          >
+            Try again
+          </button>
+        </section>
+      </main>
+    );
+  }
+
+  if (!problem) {
+    return (
+      <main className="flex flex-1 items-center justify-center p-6">
+        <section className="flex w-full max-w-md flex-col items-center rounded-2xl border border-border bg-surface px-6 py-10 text-center">
+          <h1 className="font-brand text-lg font-bold text-foreground">
+            No problems yet
+          </h1>
+          <p className="mt-1 text-sm text-text-muted">
+            Problems will show here after they are added to the database.
+          </p>
+          <Link
+            href="/practice"
+            className="mt-4 rounded-xl bg-primary px-4 py-2 text-xs font-bold text-background transition-colors hover:bg-[#FF9F56]"
+          >
+            Go to Practice
+          </Link>
+        </section>
+      </main>
+    );
+  }
+
+  const problemIndex = problemList.findIndex((item) => item.slug === problem.slug);
+  const prevProblem = problemIndex > 0 ? problemList[problemIndex - 1] : null;
+  const nextProblem =
+    problemIndex >= 0 && problemIndex < problemList.length - 1
+      ? problemList[problemIndex + 1]
+      : null;
+
+  const hints = Array.isArray(problem.hints) ? problem.hints : [];
+  const starterCode = problem.starterCode || {};
+  const examples = Array.isArray(problem.examples) ? problem.examples : [];
+  const sampleCases = examples.map((example, idx) => ({
+    id: example.id,
+    label: `Case ${idx + 1}`,
+    input: example.input,
+    expected: example.output,
+    explanation: example.explanation,
+  }));
+
+  const editorKey = `${problem.slug}:${language}`;
+  const currentCode = codeByKey[editorKey] ?? starterCode[language] ?? "";
+  const activeLanguageMeta =
+    LANGUAGES.find((item) => item.id === language) ?? LANGUAGES[0];
+  const lineCount = Math.max(12, currentCode.split("\n").length);
+  const safeCaseIndex = sampleCases.length
+    ? Math.min(activeCaseIndex, sampleCases.length - 1)
+    : 0;
+  const activeCase = sampleCases[safeCaseIndex] || null;
+
   function handleNavigateProblem(targetProblem) {
     if (!targetProblem) return;
-    setAiResponse(null);
-    setHintsOpen(false);
-    setActiveCaseIndex(0);
-    setExecutionResult(null);
-    setSubmissionStatus(null);
-    router.push(`/workspace?problem=${targetProblem.id}`);
+    router.push(`/workspace?problem=${targetProblem.slug}`);
   }
 
   function handleCodeChange(value) {
@@ -185,7 +396,7 @@ function WorkspaceContent() {
   function handleResetCode() {
     setCodeByKey((prev) => ({
       ...prev,
-      [editorKey]: problem.starterCode[language] ?? "",
+      [editorKey]: starterCode[language] ?? "",
     }));
   }
 
@@ -238,71 +449,189 @@ function WorkspaceContent() {
     }
   }
 
-  function handleRunCode() {
-    setIsRunning(true);
+  async function analyzeCurrentCode() {
+    const token = getToken();
+    if (!token) {
+      throw new Error("Please log in to use AI analysis.");
+    }
+
+    const data = await apiRequest(
+      `/api/problems/${encodeURIComponent(problem.slug)}/analyze`,
+      {
+        method: "POST",
+        body: { code: currentCode, language },
+        token,
+      }
+    );
+    return data.analysis;
+  }
+
+  async function submitCurrentCode() {
+    const token = getToken();
+    if (!token) {
+      throw new Error("Please log in to submit your code.");
+    }
+
+    return apiRequest(
+      `/api/problems/${encodeURIComponent(problem.slug)}/submit`,
+      {
+        method: "POST",
+        body: { code: currentCode, language },
+        token,
+      }
+    );
+  }
+
+  async function runCurrentCode() {
+    const token = getToken();
+    if (!token) {
+      throw new Error("Please log in to run your code.");
+    }
+
+    return apiRequest(
+      `/api/problems/${encodeURIComponent(problem.slug)}/run`,
+      {
+        method: "POST",
+        body: {
+          code: currentCode,
+          language,
+          customInput: customInput.trim() ? customInput : undefined,
+        },
+        token,
+      }
+    );
+  }
+
+  async function handleRunCode() {
     setBottomTab("output");
 
-    setTimeout(() => {
-      const usesCustom = customInput.trim().length > 0;
-      const results = usesCustom
-        ? [
-            {
-              id: "custom-1",
-              label: "Custom Input",
-              input: customInput.trim(),
-              expected: "Manual check",
-              actual: "Mock stdout: [execution ready for Judge0]",
-              passed: true,
-            },
-          ]
-        : problem.testCases.map((tc) => ({
-            ...tc,
-            actual: tc.expected,
-            passed: true,
-          }));
-
+    if (!currentCode.trim()) {
       setExecutionResult({
         mode: "run",
-        passedCount: results.length,
-        totalCount: results.length,
-        runtime: "24 ms",
-        memory: "42.1 MB",
-        results,
-        message: usesCustom
-          ? "Mock run completed with your custom input."
-          : "All sample test cases passed (mock preview).",
+        passedCount: 0,
+        totalCount: 0,
+        verdict: "Editor is empty",
+        message: "Write your code first, then click Run.",
+        runtime: "—",
+        memory: "—",
+        results: [],
       });
+      return;
+    }
+
+    setIsRunning(true);
+
+    try {
+      const data = await runCurrentCode();
+      setExecutionResult({
+        mode: "run",
+        verdict: data.verdict,
+        passed: data.passed,
+        passedCount: data.passedCount ?? 0,
+        totalCount: data.totalCount ?? 0,
+        message: data.message,
+        runtime: data.time ? `${data.time} s` : "0 s",
+        memory: data.memory ? `${data.memory} KB` : "—",
+        compileMessage: data.compileMessage || "",
+        runtimeMessage: data.runtimeMessage || "",
+        results: Array.isArray(data.results) ? data.results : [],
+      });
+    } catch (err) {
+      const message = err.message || "Could not run your code. Please try again.";
+      setExecutionResult({
+        mode: "run",
+        verdict: "Could not run code",
+        passed: false,
+        passedCount: 0,
+        totalCount: 0,
+        message,
+        runtime: "—",
+        memory: "—",
+        results: [],
+      });
+    } finally {
       setIsRunning(false);
-    }, 350);
+    }
   }
 
-  function handleSubmitCode() {
-    setIsRunning(true);
+  async function handleSubmitCode() {
     setBottomTab("output");
 
-    setTimeout(() => {
-      const results = problem.testCases.map((tc) => ({
-        ...tc,
-        actual: tc.expected,
-        passed: true,
-      }));
-      const accepted = currentCode.trim().length > 0;
-
+    if (!currentCode.trim()) {
+      setAnalysis(null);
       setExecutionResult({
         mode: "submit",
-        passedCount: accepted ? results.length : 0,
-        totalCount: results.length,
-        runtime: accepted ? "18 ms" : "—",
-        memory: accepted ? "41.6 MB" : "—",
-        results,
-        message: accepted
-          ? "Submission Accepted (mock preview — Judge0 execution comes in backend phase)."
-          : "Submission Failed: editor is empty.",
+        verdict: "Not Accepted",
+        accepted: false,
+        message: "Editor is empty. Write your solution first.",
+        results: [],
       });
-      setSubmissionStatus(accepted ? "Accepted" : "Empty Code");
+      return;
+    }
+
+    setIsRunning(true);
+    setAnalysisLoading(true);
+    setAnalysisError("");
+
+    try {
+      const data = await submitCurrentCode();
+      const result = data.analysis || null;
+      const judge = data.judge || null;
+      const accepted = judge ? judge.accepted === true : result ? result.isAccepted === true : false;
+      const xpEarned = Number(data.xpEarned) || 0;
+
+      let message = "Submission saved to the database.";
+      if (xpEarned > 0) {
+        message += ` +${xpEarned} XP earned.`;
+      } else if (accepted) {
+        message += " You already solved this problem before, so no extra XP.";
+      }
+      message += judge
+        ? ` Checked against ${judge.total} real test cases.`
+        : " This verdict is from AI code review.";
+
+      setAnalysis(result);
+      setLeftTab("ai");
+      setExecutionResult({
+        mode: "submit",
+        verdict: accepted ? "Accepted" : "Not Accepted",
+        accepted,
+        aiVerdict: result ? result.verdict : "",
+        summary: result ? result.summary : "",
+        timeComplexity: result ? result.timeComplexity : "",
+        spaceComplexity: result ? result.spaceComplexity : "",
+        effectivenessScore: result ? result.effectivenessScore : null,
+        judge,
+        xpEarned,
+        stats: data.stats || null,
+        message,
+        results: [],
+      });
+    } catch (err) {
+      const message = err.message || "Could not submit your code. Please try again.";
+      setAnalysis(null);
+      setAnalysisError(message);
+      setExecutionResult({
+        mode: "submit",
+        verdict: "Not Accepted",
+        accepted: false,
+        message,
+        results: [],
+      });
+    } finally {
       setIsRunning(false);
-    }, 450);
+      setAnalysisLoading(false);
+    }
   }
+
+  // Keep the shortcut handlers up to date with the latest code and state.
+  runRef.current = isRunning ? null : handleRunCode;
+  submitRef.current = isRunning ? null : handleSubmitCode;
+
+  const acceptanceLabel =
+    problem.acceptanceRate === null || problem.acceptanceRate === undefined
+      ? "No submissions yet"
+      : `${problem.acceptanceRate}% (${problem.acceptedSubmissions}/${problem.totalSubmissions})`;
 
   const contextLabel = roomParam
     ? `Room ${roomParam}`
@@ -332,7 +661,7 @@ function WorkspaceContent() {
 
           <span
             className={`rounded-md border px-2 py-0.5 text-[10px] font-semibold ${
-              DIFFICULTY_BADGE[problem.difficulty]
+              DIFFICULTY_BADGE[problem.difficulty] || ""
             }`}
           >
             {problem.difficulty}
@@ -396,15 +725,17 @@ function WorkspaceContent() {
             type="button"
             onClick={handleRunCode}
             disabled={isRunning}
+            title="Run (Ctrl + ')"
             className="inline-flex h-8 items-center rounded-lg border border-success/50 bg-success/15 px-3.5 text-xs font-bold text-success transition-colors hover:bg-success/25 disabled:opacity-60"
           >
-            {isRunning ? "Running..." : "Run Code"}
+            {isRunning ? "Running..." : "Run"}
           </button>
 
           <button
             type="button"
             onClick={handleSubmitCode}
             disabled={isRunning}
+            title="Submit (Ctrl + Enter)"
             className="inline-flex h-8 items-center rounded-lg bg-primary px-4 text-xs font-bold text-background transition-colors hover:bg-[#FF9F56] disabled:opacity-60"
           >
             Submit
@@ -452,20 +783,58 @@ function WorkspaceContent() {
           style={{ flexBasis: `${leftWidthPct}%` }}
           className="flex min-w-0 flex-col gap-4 rounded-2xl border border-border bg-surface p-4 sm:p-5 lg:max-h-[calc(100vh-140px)] lg:shrink-0 lg:overflow-y-auto"
         >
+          {/* Left panel tabs */}
+          <div className="flex shrink-0 gap-1.5 border-b border-border pb-2 text-xs">
+            {[
+              { key: "description", label: "Description" },
+              { key: "ai", label: "AI Analysis" },
+              { key: "submissions", label: "Submissions" },
+            ].map((tab) => {
+              const active = leftTab === tab.key;
+              return (
+                <button
+                  key={tab.key}
+                  type="button"
+                  onClick={() => setLeftTab(tab.key)}
+                  className={`rounded-lg px-3 py-1.5 font-semibold transition-colors ${
+                    active
+                      ? "bg-primary text-background"
+                      : "text-text-muted hover:bg-surface-secondary hover:text-foreground"
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              );
+            })}
+          </div>
+
+          {leftTab === "description" && (
+            <>
           <div>
             <div className="flex flex-wrap items-center gap-2">
               <span
                 className={`rounded-md border px-2 py-0.5 text-[11px] font-semibold ${
-                  DIFFICULTY_BADGE[problem.difficulty]
+                  DIFFICULTY_BADGE[problem.difficulty] || ""
                 }`}
               >
                 {problem.difficulty}
               </span>
+              {problem.topic && (
+                <span className="rounded-md border border-border bg-surface-secondary px-2 py-0.5 text-[11px] font-medium text-text-muted">
+                  {problem.topic}
+                </span>
+              )}
               <span className="rounded-md border border-border bg-surface-secondary px-2 py-0.5 text-[11px] font-medium text-text-muted">
-                {problem.topic}
+                Acceptance:{" "}
+                <strong className="font-semibold text-foreground">
+                  {acceptanceLabel}
+                </strong>
               </span>
-              <span className="text-[11px] text-text-muted">
-                Acceptance: {problem.acceptance}
+              <span className="rounded-md border border-border bg-surface-secondary px-2 py-0.5 text-[11px] font-medium text-text-muted">
+                Reward:{" "}
+                <strong className="font-semibold text-foreground">
+                  +{problem.xpReward} XP
+                </strong>
               </span>
             </div>
 
@@ -477,31 +846,55 @@ function WorkspaceContent() {
             </p>
           </div>
 
+          {/* Input / Output format */}
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+            <div className="rounded-xl border border-border bg-surface-secondary p-3">
+              <p className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-text-muted">
+                Input Format
+              </p>
+              <p className="text-xs text-foreground">{problem.inputFormat}</p>
+            </div>
+            <div className="rounded-xl border border-border bg-surface-secondary p-3">
+              <p className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-text-muted">
+                Output Format
+              </p>
+              <p className="text-xs text-foreground">{problem.outputFormat}</p>
+            </div>
+          </div>
+
           {/* Examples */}
           <div className="space-y-2.5">
             <h3 className="text-xs font-bold uppercase tracking-wider text-[#B4A9FA]">
               Examples
             </h3>
-            {problem.examples.map((ex, idx) => (
-              <div
-                key={idx}
-                className="space-y-1 rounded-xl border border-border bg-surface-secondary p-3.5 font-mono text-xs"
-              >
-                <p>
-                  <span className="font-semibold text-text-muted">Input: </span>
-                  <span className="text-foreground">{ex.input}</span>
-                </p>
-                <p>
-                  <span className="font-semibold text-text-muted">Output: </span>
-                  <span className="text-success">{ex.output}</span>
-                </p>
-                {ex.explanation && (
-                  <p className="pt-1 font-sans text-xs text-text-muted">
-                    {ex.explanation}
+            {examples.length === 0 ? (
+              <p className="rounded-xl border border-border bg-surface-secondary p-3.5 text-xs text-text-muted">
+                No examples are added for this problem yet.
+              </p>
+            ) : (
+              examples.map((ex) => (
+                <div
+                  key={ex.id}
+                  className="space-y-1 rounded-xl border border-border bg-surface-secondary p-3.5 font-mono text-xs"
+                >
+                  <p>
+                    <span className="font-semibold text-text-muted">Input: </span>
+                    <span className="whitespace-pre-wrap text-foreground">
+                      {ex.input}
+                    </span>
                   </p>
-                )}
-              </div>
-            ))}
+                  <p>
+                    <span className="font-semibold text-text-muted">Output: </span>
+                    <span className="text-success">{ex.output}</span>
+                  </p>
+                  {ex.explanation && (
+                    <p className="pt-1 font-sans text-xs text-text-muted">
+                      {ex.explanation}
+                    </p>
+                  )}
+                </div>
+              ))
+            )}
           </div>
 
           {/* Constraints */}
@@ -509,16 +902,9 @@ function WorkspaceContent() {
             <h3 className="text-xs font-bold uppercase tracking-wider text-[#B4A9FA]">
               Constraints
             </h3>
-            <ul className="mt-2 space-y-1 text-xs text-text-muted">
-              {problem.constraints.map((constraint, idx) => (
-                <li key={idx} className="flex items-start gap-2">
-                  <span className="mt-1.5 h-1 w-1 shrink-0 rounded-full bg-primary" />
-                  <code className="font-mono text-foreground/90">
-                    {constraint}
-                  </code>
-                </li>
-              ))}
-            </ul>
+            <p className="mt-2 rounded-xl border border-border bg-surface-secondary p-3 font-mono text-xs text-foreground/90">
+              {problem.constraints}
+            </p>
           </div>
 
           {/* Collapsible Hints */}
@@ -529,68 +915,225 @@ function WorkspaceContent() {
               aria-expanded={hintsOpen}
               className="flex w-full items-center justify-between text-xs font-semibold text-foreground"
             >
-              <span>Hints ({problem.hints.length})</span>
+              <span>Hints ({hints.length})</span>
               <span className="text-text-muted">{hintsOpen ? "▲" : "▼"}</span>
             </button>
             {hintsOpen && (
-              <ul className="mt-2.5 space-y-2 border-t border-border/70 pt-2.5 text-xs text-text-muted">
-                {problem.hints.map((hint, idx) => (
-                  <li key={idx}>
-                    <strong className="text-secondary">Hint {idx + 1}:</strong>{" "}
-                    {hint}
-                  </li>
-                ))}
-              </ul>
+              <div className="mt-2.5 border-t border-border/70 pt-2.5 text-xs text-text-muted">
+                {hints.length === 0 ? (
+                  <p>No hints are added for this problem yet.</p>
+                ) : (
+                  <ul className="space-y-2">
+                    {hints.map((hint, idx) => (
+                      <li key={idx}>
+                        <strong className="text-secondary">Hint {idx + 1}:</strong>{" "}
+                        {hint}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
             )}
           </div>
 
-          {/* AI Helper Buttons */}
-          <div className="space-y-2.5 border-t border-border/70 pt-4">
-            <div className="flex flex-wrap gap-2">
-              <button
-                type="button"
-                onClick={() =>
-                  setAiResponse({
-                    type: "AI Hint",
-                    text: problem.aiHint,
-                  })
-                }
-                className="inline-flex items-center rounded-xl border border-[#8B7CF6]/50 bg-[#8B7CF6]/15 px-3.5 py-2 text-xs font-semibold text-[#C4BBFF] transition-colors hover:bg-[#8B7CF6]/25"
-              >
-                AI Hint
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  setAiResponse({
-                    type: "AI Code Explanation",
-                    text: problem.aiExplanation,
-                  })
-                }
-                className="inline-flex items-center rounded-xl border border-secondary/45 bg-secondary/10 px-3.5 py-2 text-xs font-semibold text-secondary transition-colors hover:bg-secondary/20"
-              >
-                AI Code Explanation
-              </button>
-            </div>
+            </>
+          )}
 
-            {aiResponse && (
-              <div className="rounded-xl border border-[#8B7CF6]/40 bg-surface-secondary p-3.5 text-xs leading-relaxed text-text-muted">
-                <div className="mb-1 flex items-center justify-between gap-2">
-                  <span className="font-semibold text-[#C4BBFF]">
-                    {aiResponse.type}
-                  </span>
+          {/* AI Code Analysis (runs automatically on Run / Submit) */}
+          {leftTab === "ai" && (
+            <div className="space-y-2.5">
+            <h3 className="text-xs font-bold uppercase tracking-wider text-[#B4A9FA]">
+              AI Code Analysis
+            </h3>
+
+            <p className="text-[11px] text-text-muted">
+              Click Submit to check your code. You get Accepted or Not Accepted,
+              time complexity, space complexity, and how effective your code is.
+            </p>
+
+            {analysisLoading && (
+              <p className="rounded-xl border border-[#8B7CF6]/40 bg-surface-secondary p-3 text-xs text-[#C4BBFF]">
+                Checking your code...
+              </p>
+            )}
+
+            {analysisError && (
+              <p
+                role="alert"
+                className="rounded-xl border border-[#FB7185]/45 bg-[#FB7185]/10 p-3 text-xs text-[#FBCFE8]"
+              >
+                {analysisError}
+              </p>
+            )}
+
+            {analysis && (
+              <div className="space-y-3 rounded-xl border border-[#8B7CF6]/40 bg-surface-secondary p-3.5 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p
+                      className={`font-bold ${
+                        analysis.isAccepted ? "text-success" : "text-[#FB7185]"
+                      }`}
+                    >
+                      {analysis.isAccepted ? "Accepted" : "Not Accepted"}
+                    </p>
+                    <p className="mt-0.5 font-semibold text-[#C4BBFF]">
+                      {analysis.verdict}
+                    </p>
+                    <p className="mt-0.5 text-text-muted">{analysis.summary}</p>
+                  </div>
                   <button
                     type="button"
-                    onClick={() => setAiResponse(null)}
+                    onClick={() => setAnalysis(null)}
                     className="text-text-muted hover:text-foreground"
                   >
                     Close
                   </button>
                 </div>
-                <p>{aiResponse.text}</p>
+
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div className="rounded-lg border border-border bg-background/60 p-2.5">
+                    <p className="text-[10px] font-semibold uppercase tracking-wide text-text-muted">
+                      Time Complexity
+                    </p>
+                    <p className="mt-0.5 font-mono text-sm font-semibold text-foreground">
+                      {analysis.timeComplexity}
+                    </p>
+                  </div>
+                  <div className="rounded-lg border border-border bg-background/60 p-2.5">
+                    <p className="text-[10px] font-semibold uppercase tracking-wide text-text-muted">
+                      Space Complexity
+                    </p>
+                    <p className="mt-0.5 font-mono text-sm font-semibold text-foreground">
+                      {analysis.spaceComplexity}
+                    </p>
+                  </div>
+                </div>
+
+                <div>
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="font-semibold text-text-muted">
+                      Code effectiveness
+                    </span>
+                    <span
+                      className={`font-bold tabular-nums ${
+                        SCORE_STYLES(analysis.effectivenessScore).text
+                      }`}
+                    >
+                      {analysis.effectivenessScore} / 100
+                    </span>
+                  </div>
+                  <div className="mt-1.5 h-2 w-full overflow-hidden rounded-full bg-background/70">
+                    <div
+                      className={`h-full rounded-full ${
+                        SCORE_STYLES(analysis.effectivenessScore).bar
+                      }`}
+                      style={{ width: `${analysis.effectivenessScore}%` }}
+                    />
+                  </div>
+                </div>
+
+                {analysis.strengths.length > 0 && (
+                  <div>
+                    <p className="font-semibold text-success">What is good</p>
+                    <ul className="mt-1 list-disc space-y-1 pl-4 text-text-muted">
+                      {analysis.strengths.map((item, idx) => (
+                        <li key={idx}>{item}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                {analysis.improvements.length > 0 && (
+                  <div>
+                    <p className="font-semibold text-[#FB7185]">
+                      What can be better
+                    </p>
+                    <ul className="mt-1 list-disc space-y-1 pl-4 text-text-muted">
+                      {analysis.improvements.map((item, idx) => (
+                        <li key={idx}>{item}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
               </div>
             )}
-          </div>
+            </div>
+          )}
+
+          {/* Past submissions of the logged-in user */}
+          {leftTab === "submissions" && (
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-xs font-bold uppercase tracking-wider text-[#B4A9FA]">
+                  My Submissions
+                </h3>
+                <button
+                  type="button"
+                  onClick={loadSubmissions}
+                  disabled={submissionsLoading}
+                  className="rounded-lg border border-border bg-surface-secondary px-2.5 py-1 text-[11px] font-semibold text-text-muted transition-colors hover:border-primary/50 hover:text-foreground disabled:opacity-60"
+                >
+                  {submissionsLoading ? "Loading..." : "Refresh"}
+                </button>
+              </div>
+
+              <p className="text-[11px] text-text-muted">
+                Your latest practice submissions, newest first.
+              </p>
+
+              {submissionsError && (
+                <p
+                  role="alert"
+                  className="rounded-xl border border-[#FB7185]/45 bg-[#FB7185]/10 p-3 text-xs text-[#FBCFE8]"
+                >
+                  {submissionsError}
+                </p>
+              )}
+
+              {!submissionsLoading && !submissionsError && submissions.length === 0 && (
+                <p className="rounded-xl border border-border bg-surface-secondary p-3.5 text-xs text-text-muted">
+                  No submissions yet. Click Submit on any problem to save your first one.
+                </p>
+              )}
+
+              {submissions.length > 0 && (
+                <div className="space-y-2">
+                  {submissions.map((item) => (
+                    <div
+                      key={item.id}
+                      className="rounded-xl border border-border bg-surface-secondary p-3 text-xs"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <Link
+                          href={`/workspace?problem=${encodeURIComponent(item.problemSlug)}`}
+                          className="font-semibold text-foreground hover:text-primary hover:underline"
+                        >
+                          {item.problemTitle}
+                        </Link>
+                        <span
+                          className={`rounded-md border px-2 py-0.5 text-[10px] font-semibold ${
+                            item.accepted
+                              ? "border-success/40 bg-success/15 text-success"
+                              : "border-[#FB7185]/40 bg-[#FB7185]/15 text-[#FB7185]"
+                          }`}
+                        >
+                          {item.accepted ? "Accepted" : item.status}
+                        </span>
+                      </div>
+
+                      <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-text-muted">
+                        <span>{formatSubmittedAt(item.submittedAt)}</span>
+                        <span>{languageLabel(item.language)}</span>
+                        <span>Time: {formatTimeMs(item.executionTimeMs)}</span>
+                        <span>Memory: {formatMemoryKb(item.memoryUsedKb)}</span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
 
           {focusMode && (
             <p className="rounded-lg border border-border bg-surface-secondary/50 px-3 py-2 text-[11px] text-text-muted">
@@ -684,9 +1227,9 @@ function WorkspaceContent() {
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-surface-secondary/60 px-3 py-2">
               <div role="tablist" className="flex flex-wrap gap-1.5 text-xs">
                 {[
-                  { key: "cases", label: "Test Cases" },
-                  { key: "custom", label: "Custom Test Case" },
-                  { key: "output", label: "Execution Output" },
+                  { key: "cases", label: "Testcases" },
+                  { key: "custom", label: "Custom Testcase" },
+                  { key: "output", label: "Test Result" },
                 ].map((tab) => {
                   const active = bottomTab === tab.key;
                   return (
@@ -707,55 +1250,53 @@ function WorkspaceContent() {
                   );
                 })}
               </div>
-
-              {submissionStatus && (
-                <span
-                  className={`rounded-md border px-2 py-0.5 text-[11px] font-bold ${
-                    submissionStatus === "Accepted"
-                      ? "border-success/40 bg-success/15 text-success"
-                      : "border-[#FB7185]/40 bg-[#FB7185]/15 text-[#FB7185]"
-                  }`}
-                >
-                  {submissionStatus}
-                </span>
-              )}
             </div>
 
             <div className="p-4">
               {/* Tab 1: Sample Test Cases */}
               {bottomTab === "cases" && (
                 <div className="space-y-3">
-                  <div className="flex flex-wrap gap-2">
-                    {problem.testCases.map((tc, idx) => (
-                      <button
-                        key={tc.id}
-                        type="button"
-                        onClick={() => setActiveCaseIndex(idx)}
-                        className={`rounded-lg border px-3 py-1 text-xs font-semibold transition-colors ${
-                          safeCaseIndex === idx
-                            ? "border-[#8B7CF6] bg-[#8B7CF6]/20 text-foreground"
-                            : "border-border bg-surface-secondary text-text-muted hover:text-foreground"
-                        }`}
-                      >
-                        {tc.label}
-                      </button>
-                    ))}
-                  </div>
+                  {sampleCases.length === 0 ? (
+                    <p className="rounded-xl border border-border bg-surface-secondary px-4 py-5 text-center text-xs text-text-muted">
+                      This problem has no sample test cases yet.
+                    </p>
+                  ) : (
+                    <>
+                      <div className="flex flex-wrap gap-2">
+                        {sampleCases.map((tc, idx) => (
+                          <button
+                            key={tc.id}
+                            type="button"
+                            onClick={() => setActiveCaseIndex(idx)}
+                            className={`rounded-lg border px-3 py-1 text-xs font-semibold transition-colors ${
+                              safeCaseIndex === idx
+                                ? "border-[#8B7CF6] bg-[#8B7CF6]/20 text-foreground"
+                                : "border-border bg-surface-secondary text-text-muted hover:text-foreground"
+                            }`}
+                          >
+                            {tc.label}
+                          </button>
+                        ))}
+                      </div>
 
-                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 font-mono text-xs">
-                    <div className="rounded-xl border border-border bg-surface-secondary p-3">
-                      <p className="mb-1 font-sans text-[10px] font-semibold uppercase tracking-wide text-text-muted">
-                        Input
-                      </p>
-                      <p className="text-foreground">{activeCase.input}</p>
-                    </div>
-                    <div className="rounded-xl border border-border bg-surface-secondary p-3">
-                      <p className="mb-1 font-sans text-[10px] font-semibold uppercase tracking-wide text-text-muted">
-                        Expected Output
-                      </p>
-                      <p className="text-success">{activeCase.expected}</p>
-                    </div>
-                  </div>
+                      <div className="grid grid-cols-1 gap-2.5 font-mono text-xs sm:grid-cols-2">
+                        <div className="rounded-xl border border-border bg-surface-secondary p-3">
+                          <p className="mb-1 font-sans text-[10px] font-semibold uppercase tracking-wide text-text-muted">
+                            Input
+                          </p>
+                          <p className="whitespace-pre-wrap text-foreground">
+                            {activeCase.input}
+                          </p>
+                        </div>
+                        <div className="rounded-xl border border-border bg-surface-secondary p-3">
+                          <p className="mb-1 font-sans text-[10px] font-semibold uppercase tracking-wide text-text-muted">
+                            Expected Output
+                          </p>
+                          <p className="text-success">{activeCase.expected}</p>
+                        </div>
+                      </div>
+                    </>
+                  )}
                 </div>
               )}
 
@@ -773,12 +1314,16 @@ function WorkspaceContent() {
                     rows={3}
                     value={customInput}
                     onChange={(event) => setCustomInput(event.target.value)}
-                    placeholder={`Example: ${problem.testCases[0].input}`}
+                    placeholder={
+                      sampleCases[0]
+                        ? `Example: ${sampleCases[0].input}`
+                        : "Type your custom input here"
+                    }
                     className="w-full resize-none rounded-xl border border-border bg-surface-secondary p-3 font-mono text-xs text-foreground placeholder:text-text-muted/70 focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/25"
                   />
                   <p className="text-[11px] text-text-muted">
-                    Click <strong>Run Code</strong> to preview mock output using
-                    this input.
+                    Custom test input is not run yet. Click <strong>Run</strong>{" "}
+                    or <strong>Submit</strong> to check your code with AI.
                   </p>
                 </div>
               )}
@@ -787,64 +1332,214 @@ function WorkspaceContent() {
               {bottomTab === "output" && (
                 <div className="space-y-3 text-xs">
                   {executionResult ? (
-                    <>
-                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-surface-secondary px-3.5 py-2.5">
-                        <div>
-                          <span
-                            className={`font-bold ${
-                              executionResult.passedCount ===
-                              executionResult.totalCount
+                    executionResult.mode === "submit" ? (
+                      <>
+                        <div
+                          className={`rounded-xl border p-3.5 ${
+                            executionResult.accepted === true
+                              ? "border-success/40 bg-success/10"
+                              : executionResult.accepted === false
+                                ? "border-[#FB7185]/40 bg-[#FB7185]/10"
+                                : "border-[#8B7CF6]/40 bg-surface-secondary"
+                          }`}
+                        >
+                          <p
+                            className={`text-base font-bold ${
+                              executionResult.accepted === true
                                 ? "text-success"
-                                : "text-[#FB7185]"
+                                : executionResult.accepted === false
+                                  ? "text-[#FB7185]"
+                                  : "text-[#C4BBFF]"
                             }`}
                           >
-                            {executionResult.passedCount} /{" "}
-                            {executionResult.totalCount} Passed
-                          </span>
-                          <span className="ml-2 text-text-muted">
-                            · {executionResult.message}
+                            {executionResult.verdict}
+                          </p>
+                          {executionResult.aiVerdict && (
+                            <p className="mt-1 font-semibold text-foreground">
+                              {executionResult.aiVerdict}
+                            </p>
+                          )}
+                          {executionResult.summary && (
+                            <p className="mt-1 text-text-muted">
+                              {executionResult.summary}
+                            </p>
+                          )}
+                          {executionResult.xpEarned > 0 && (
+                            <p className="mt-1.5 text-sm font-bold text-secondary">
+                              +{executionResult.xpEarned} XP earned
+                            </p>
+                          )}
+                          <p className="mt-2 text-[11px] text-text-muted">
+                            {executionResult.message}
+                          </p>
+                          {executionResult.judge && (
+                            <div className="mt-2 space-y-1.5 border-t border-border/60 pt-2 text-[11px] text-text-muted">
+                              <p className="font-semibold text-foreground">
+                                Passed {executionResult.judge.passed} / {executionResult.judge.total} test cases
+                                {executionResult.judge.time ? ` · ${executionResult.judge.time} s` : ""}
+                                {executionResult.judge.memory ? ` · ${executionResult.judge.memory} KB` : ""}
+                              </p>
+                              {executionResult.judge.failedTest && (
+                                <div className="space-y-1 rounded-lg border border-border bg-surface-secondary p-2.5 font-mono">
+                                  <p>
+                                    <span className="font-sans font-semibold text-text-muted">Input: </span>
+                                    <span className="whitespace-pre-wrap text-foreground">{executionResult.judge.failedTest.input}</span>
+                                  </p>
+                                  <p>
+                                    <span className="font-sans font-semibold text-text-muted">Expected: </span>
+                                    <span className="whitespace-pre-wrap text-success">{executionResult.judge.failedTest.expected}</span>
+                                  </p>
+                                  <p>
+                                    <span className="font-sans font-semibold text-text-muted">Your output: </span>
+                                    <span className="whitespace-pre-wrap text-[#FB7185]">{executionResult.judge.failedTest.got || "(no output)"}</span>
+                                  </p>
+                                </div>
+                              )}
+                              {executionResult.judge.hiddenFailed && !executionResult.judge.failedTest && (
+                                <p>A hidden test case failed.</p>
+                              )}
+                              {executionResult.judge.compileMessage && (
+                                <pre className="overflow-x-auto whitespace-pre-wrap rounded-lg border border-border bg-surface-secondary p-2.5 font-mono text-[11px] text-[#FB7185]">
+                                  {executionResult.judge.compileMessage}
+                                </pre>
+                              )}
+                              {executionResult.judge.runtimeMessage && !executionResult.judge.compileMessage && (
+                                <pre className="overflow-x-auto whitespace-pre-wrap rounded-lg border border-border bg-surface-secondary p-2.5 font-mono text-[11px] text-[#FB7185]">
+                                  {executionResult.judge.runtimeMessage}
+                                </pre>
+                              )}
+                            </div>
+                          )}
+                        </div>
+
+                        {executionResult.timeComplexity && (
+                          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                            <div className="rounded-xl border border-border bg-surface-secondary p-3">
+                              <p className="text-[10px] font-semibold uppercase tracking-wide text-text-muted">
+                                Time Complexity
+                              </p>
+                              <p className="mt-0.5 font-mono text-sm font-semibold text-foreground">
+                                {executionResult.timeComplexity}
+                              </p>
+                            </div>
+                            <div className="rounded-xl border border-border bg-surface-secondary p-3">
+                              <p className="text-[10px] font-semibold uppercase tracking-wide text-text-muted">
+                                Space Complexity
+                              </p>
+                              <p className="mt-0.5 font-mono text-sm font-semibold text-foreground">
+                                {executionResult.spaceComplexity}
+                              </p>
+                            </div>
+                            <div className="rounded-xl border border-border bg-surface-secondary p-3">
+                              <p className="text-[10px] font-semibold uppercase tracking-wide text-text-muted">
+                                Code Effectiveness
+                              </p>
+                              <p className="mt-0.5 font-mono text-sm font-semibold text-foreground">
+                                {executionResult.effectivenessScore} / 100
+                              </p>
+                            </div>
+                          </div>
+                        )}
+                      </>
+                    ) : (
+                      <>
+                        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-surface-secondary px-3.5 py-2.5">
+                          <div>
+                            <span
+                              className={`font-bold ${
+                                executionResult.totalCount > 0 &&
+                                executionResult.passedCount ===
+                                  executionResult.totalCount
+                                  ? "text-success"
+                                  : "text-[#FB7185]"
+                              }`}
+                            >
+                              {executionResult.totalCount > 0
+                                ? `${executionResult.passedCount} / ${executionResult.totalCount} Passed`
+                                : executionResult.verdict}
+                            </span>
+                            <span className="ml-2 text-text-muted">
+                              · {executionResult.message}
+                            </span>
+                          </div>
+                          <span className="font-mono text-[11px] text-text-muted">
+                            {executionResult.runtime} · {executionResult.memory}
                           </span>
                         </div>
-                        <span className="font-mono text-[11px] text-text-muted">
-                          {executionResult.runtime} · {executionResult.memory}
-                        </span>
-                      </div>
 
-                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
-                        {executionResult.results.map((res) => (
-                          <div
-                            key={res.id}
-                            className={`rounded-xl border p-3 font-mono ${
-                              res.passed
-                                ? "border-success/35 bg-success/10"
-                                : "border-[#FB7185]/35 bg-[#FB7185]/10"
-                            }`}
-                          >
-                            <div className="flex items-center justify-between font-sans text-[11px] font-semibold">
-                              <span className="text-foreground">
-                                {res.label}
-                              </span>
-                              <span
-                                className={
+                        {executionResult.compileMessage && (
+                          <pre className="overflow-x-auto whitespace-pre-wrap rounded-xl border border-[#FB7185]/35 bg-surface-secondary p-3 font-mono text-[11px] text-[#FB7185]">
+                            {executionResult.compileMessage}
+                          </pre>
+                        )}
+
+                        {executionResult.runtimeMessage && !executionResult.compileMessage && (
+                          <pre className="overflow-x-auto whitespace-pre-wrap rounded-xl border border-[#FB7185]/35 bg-surface-secondary p-3 font-mono text-[11px] text-[#FB7185]">
+                            {executionResult.runtimeMessage}
+                          </pre>
+                        )}
+
+                        {executionResult.results.length > 0 && (
+                          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                            {executionResult.results.map((res) => (
+                              <div
+                                key={res.id}
+                                className={`space-y-1.5 rounded-xl border p-3 font-mono ${
                                   res.passed
-                                    ? "text-success"
-                                    : "text-[#FB7185]"
-                                }
+                                    ? "border-success/35 bg-success/10"
+                                    : "border-[#FB7185]/35 bg-[#FB7185]/10"
+                                }`}
                               >
-                                {res.passed ? "Passed" : "Failed"}
-                              </span>
-                            </div>
-                            <p className="mt-1.5 truncate text-[11px] text-text-muted">
-                              {res.actual}
-                            </p>
+                                <div className="flex items-center justify-between font-sans text-[11px] font-semibold">
+                                  <span className="text-foreground">
+                                    {res.label}
+                                  </span>
+                                  <span
+                                    className={
+                                      res.passed
+                                        ? "text-success"
+                                        : "text-[#FB7185]"
+                                    }
+                                  >
+                                    {res.passed ? "Passed" : "Failed"}
+                                  </span>
+                                </div>
+                                <p className="text-[11px] text-text-muted">
+                                  <span className="font-sans font-semibold">Input: </span>
+                                  <span className="whitespace-pre-wrap text-foreground">
+                                    {res.input}
+                                  </span>
+                                </p>
+                                <p className="text-[11px] text-text-muted">
+                                  <span className="font-sans font-semibold">Expected output: </span>
+                                  {res.expected === null ? (
+                                    <span className="text-[#FB7185]">Check the input format</span>
+                                  ) : (
+                                    <span className="whitespace-pre-wrap text-success">
+                                      {res.expected}
+                                    </span>
+                                  )}
+                                </p>
+                                <p className="text-[11px] text-text-muted">
+                                  <span className="font-sans font-semibold">Your output: </span>
+                                  <span
+                                    className={`whitespace-pre-wrap ${
+                                      res.passed ? "text-foreground" : "text-[#FB7185]"
+                                    }`}
+                                  >
+                                    {res.output || "(no output)"}
+                                  </span>
+                                </p>
+                              </div>
+                            ))}
                           </div>
-                        ))}
-                      </div>
-                    </>
+                        )}
+                      </>
+                    )
                   ) : (
                     <p className="rounded-xl border border-border bg-surface-secondary px-4 py-5 text-center text-text-muted">
-                      Click <strong>Run Code</strong> or <strong>Submit</strong>{" "}
-                      to see mock execution output here.
+                      Click <strong>Run</strong> or <strong>Submit</strong>{" "}
+                      to check your code with AI.
                     </p>
                   )}
                 </div>

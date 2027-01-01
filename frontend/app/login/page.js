@@ -1,54 +1,17 @@
 "use client";
 
-import { Suspense, useState, useSyncExternalStore } from "react";
+import { useState, useSyncExternalStore } from "react";
 import Link from "next/link";
-import { useRouter, useSearchParams } from "next/navigation";
-
-// Mock demo account for frontend-only login preview.
-// No real authentication, backend API, or password hashing is implemented.
-const DEMO_ACCOUNT = {
-  username: "alex_dev",
-  email: "alex@codearena.dev",
-  password: "codearena123",
-  displayName: "Alex Mercer",
-};
-
-const AUTH_STORAGE_KEY = "codearena_mock_logged_in";
-const AUTH_CHANGE_EVENT = "codearena-auth-change";
-
-function subscribeMockAuth(callback) {
-  window.addEventListener("storage", callback);
-  window.addEventListener(AUTH_CHANGE_EVENT, callback);
-  return () => {
-    window.removeEventListener("storage", callback);
-    window.removeEventListener(AUTH_CHANGE_EVENT, callback);
-  };
-}
-
-function getMockAuthSnapshot() {
-  return (
-    window.localStorage.getItem(AUTH_STORAGE_KEY) === "true" ||
-    window.sessionStorage.getItem(AUTH_STORAGE_KEY) === "true"
-  );
-}
-
-function getServerMockAuthSnapshot() {
-  return false;
-}
-
-function saveMockAuth(loggedIn, rememberMe) {
-  if (typeof window === "undefined") return;
-  window.localStorage.removeItem(AUTH_STORAGE_KEY);
-  window.sessionStorage.removeItem(AUTH_STORAGE_KEY);
-
-  if (loggedIn) {
-    const storage = rememberMe ? window.localStorage : window.sessionStorage;
-    storage.setItem(AUTH_STORAGE_KEY, "true");
-  }
-
-  // Notify Navbar so the temporary login state updates immediately.
-  window.dispatchEvent(new Event(AUTH_CHANGE_EVENT));
-}
+import { useRouter } from "next/navigation";
+import {
+  apiRequest,
+  clearAuth,
+  getAuthSnapshot,
+  getServerAuthSnapshot,
+  getStoredUser,
+  saveAuth,
+  subscribeAuth,
+} from "@/lib/auth";
 
 function PixelBuddyLogo({ className = "h-10 w-12" }) {
   return (
@@ -142,57 +105,47 @@ function EyeIcon({ visible }) {
   );
 }
 
-function LoginFormContent() {
+export default function LoginPage() {
   const router = useRouter();
-  const searchParams = useSearchParams();
-  const isRegisterNotice = searchParams.get("mode") === "register";
 
-  const [identifier, setIdentifier] = useState("");
+  const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [rememberMe, setRememberMe] = useState(true);
   const [errors, setErrors] = useState({});
   const [formError, setFormError] = useState("");
   const [forgotNotice, setForgotNotice] = useState(false);
-  const isMockLoggedIn = useSyncExternalStore(
-    subscribeMockAuth,
-    getMockAuthSnapshot,
-    getServerMockAuthSnapshot
+  const [submitting, setSubmitting] = useState(false);
+
+  const isLoggedIn = useSyncExternalStore(
+    subscribeAuth,
+    getAuthSnapshot,
+    getServerAuthSnapshot
+  );
+  const storedUser = useSyncExternalStore(
+    subscribeAuth,
+    getStoredUser,
+    () => null
   );
 
   function validateForm() {
     const nextErrors = {};
-    const trimmedId = identifier.trim();
+    const trimmedEmail = email.trim();
 
-    if (!trimmedId) {
-      nextErrors.identifier = "Please enter your email or username.";
-    } else if (trimmedId.length < 3) {
-      nextErrors.identifier = "Email or username must be at least 3 characters.";
-    } else if (
-      trimmedId.includes("@") &&
-      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedId)
-    ) {
-      nextErrors.identifier = "Please enter a valid email address.";
+    if (!trimmedEmail) {
+      nextErrors.email = "Please enter your email address.";
+    } else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
+      nextErrors.email = "Please enter a valid email address.";
     }
 
     if (!password) {
       nextErrors.password = "Please enter your password.";
-    } else if (password.length < 6) {
-      nextErrors.password = "Password must be at least 6 characters.";
     }
 
     return nextErrors;
   }
 
-  function handleFillDemo() {
-    setIdentifier(DEMO_ACCOUNT.email);
-    setPassword(DEMO_ACCOUNT.password);
-    setErrors({});
-    setFormError("");
-    setForgotNotice(false);
-  }
-
-  function handleSubmit(event) {
+  async function handleSubmit(event) {
     event.preventDefault();
     setFormError("");
     setForgotNotice(false);
@@ -201,43 +154,24 @@ function LoginFormContent() {
     setErrors(validationErrors);
     if (Object.keys(validationErrors).length > 0) return;
 
-    const normalized = identifier.trim().toLowerCase();
-    const matchesDemoUser =
-      (normalized === DEMO_ACCOUNT.email ||
-        normalized === DEMO_ACCOUNT.username) &&
-      password === DEMO_ACCOUNT.password;
-
-    // Also accept accounts created via the mock Register page
-    let matchesRegisteredUser = false;
+    setSubmitting(true);
     try {
-      const raw = window.localStorage.getItem("codearena_mock_users");
-      const registeredUsers = raw ? JSON.parse(raw) : [];
-      if (Array.isArray(registeredUsers)) {
-        matchesRegisteredUser = registeredUsers.some(
-          (user) =>
-            (normalized === user.email.toLowerCase() ||
-              normalized === user.username.toLowerCase()) &&
-            password === user.password
-        );
-      }
-    } catch {
-      matchesRegisteredUser = false;
+      const data = await apiRequest("/api/auth/login", {
+        method: "POST",
+        body: { email: email.trim().toLowerCase(), password },
+      });
+      saveAuth(data, rememberMe);
+      router.push("/");
+    } catch (error) {
+      setFormError(error.message);
+    } finally {
+      setSubmitting(false);
     }
-
-    if (!matchesDemoUser && !matchesRegisteredUser) {
-      setFormError(
-        "Mock login only accepts the demo account or a newly registered mock account."
-      );
-      return;
-    }
-
-    saveMockAuth(true, rememberMe);
-    router.push("/");
   }
 
-  function handleMockLogout() {
-    saveMockAuth(false, false);
-    setIdentifier("");
+  function handleLogout() {
+    clearAuth();
+    setEmail("");
     setPassword("");
     setErrors({});
     setFormError("");
@@ -295,26 +229,21 @@ function LoginFormContent() {
 
         {/* Right Login Form Panel */}
         <section className="p-6 sm:p-8 lg:col-span-7">
-          {isMockLoggedIn ? (
+          {isLoggedIn ? (
             <div className="flex h-full flex-col justify-center gap-5">
               <div className="rounded-2xl border border-success/40 bg-success/10 p-5">
                 <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-success">
-                  Mock Session Active
+                  Signed In
                 </p>
                 <h1 className="font-brand mt-1.5 text-2xl font-bold text-foreground">
-                  Welcome back, {DEMO_ACCOUNT.displayName}!
+                  Welcome back{storedUser?.fullName ? `, ${storedUser.fullName}` : ""}!
                 </h1>
                 <p className="mt-1.5 text-sm text-text-muted">
                   You are signed in as{" "}
                   <strong className="font-semibold text-foreground">
-                    @{DEMO_ACCOUNT.username}
-                  </strong>{" "}
-                  using temporary frontend state. The navbar has updated to show
-                  Profile.
-                </p>
-                <p className="mt-2 text-xs text-text-muted">
-                  Reminder: No real authentication or backend session is
-                  connected yet.
+                    @{storedUser?.username || "user"}
+                  </strong>
+                  .
                 </p>
               </div>
 
@@ -333,10 +262,10 @@ function LoginFormContent() {
                 </Link>
                 <button
                   type="button"
-                  onClick={handleMockLogout}
+                  onClick={handleLogout}
                   className="inline-flex h-10 items-center justify-center rounded-xl border border-border bg-transparent px-4 text-sm font-semibold text-text-muted transition-colors hover:border-[#FB7185]/60 hover:text-[#FB7185]"
                 >
-                  Log out (demo)
+                  Log out
                 </button>
               </div>
             </div>
@@ -354,63 +283,44 @@ function LoginFormContent() {
                 </p>
               </div>
 
-              {isRegisterNotice && (
-                <div
-                  role="status"
-                  className="mb-4 rounded-xl border border-[#8B7CF6]/45 bg-[#8B7CF6]/15 px-3.5 py-2.5 text-xs text-text-muted"
-                >
-                  <strong className="font-semibold text-[#C4BBFF]">
-                    Registration page coming soon.
-                  </strong>{" "}
-                  There is no separate{" "}
-                  <code className="rounded bg-background px-1 py-0.5 text-foreground">
-                    /register
-                  </code>{" "}
-                  route yet—use the demo login below to preview the signed-in
-                  state.
-                </div>
-              )}
-
               <form onSubmit={handleSubmit} noValidate className="space-y-4">
-                {/* Email or Username */}
+                {/* Email */}
                 <div>
                   <label
-                    htmlFor="login-identifier"
+                    htmlFor="login-email"
                     className="mb-1.5 block text-xs font-semibold text-foreground"
                   >
-                    Email or Username
+                    Email Address
                   </label>
                   <input
-                    id="login-identifier"
-                    name="identifier"
-                    type="text"
-                    autoComplete="username"
-                    value={identifier}
+                    id="login-email"
+                    name="email"
+                    type="email"
+                    autoComplete="email"
+                    value={email}
                     onChange={(event) => {
-                      setIdentifier(event.target.value);
-                      if (errors.identifier) {
-                        setErrors((prev) => ({ ...prev, identifier: "" }));
+                      setEmail(event.target.value);
+                      if (errors.email) {
+                        setErrors((prev) => ({ ...prev, email: "" }));
                       }
                       if (formError) setFormError("");
                     }}
-                    placeholder="alex@codearena.dev or alex_dev"
-                    aria-invalid={Boolean(errors.identifier)}
-                    aria-describedby={
-                      errors.identifier ? "identifier-error" : undefined
-                    }
+                    placeholder="you@example.com"
+                    aria-invalid={Boolean(errors.email)}
+                    aria-describedby={errors.email ? "email-error" : undefined}
                     className={`h-11 w-full rounded-xl border bg-surface-secondary px-3.5 text-sm text-foreground placeholder:text-text-muted/70 transition-colors focus:outline-none focus:ring-2 ${
-                      errors.identifier
+                      errors.email
                         ? "border-[#FB7185] focus:border-[#FB7185] focus:ring-[#FB7185]/25"
                         : "border-border focus:border-primary focus:ring-primary/25"
                     }`}
                   />
-                  {errors.identifier && (
+                  {errors.email && (
                     <p
-                      id="identifier-error"
+                      id="email-error"
                       role="alert"
                       className="mt-1.5 text-xs font-medium text-[#FB7185]"
                     >
-                      {errors.identifier}
+                      {errors.email}
                     </p>
                   )}
                 </div>
@@ -497,8 +407,7 @@ function LoginFormContent() {
                     role="status"
                     className="rounded-xl border border-secondary/35 bg-secondary/10 px-3.5 py-2.5 text-xs text-text-muted"
                   >
-                    Password reset is not connected yet (frontend mock only).
-                    Use the demo credentials below to test logging in.
+                    Password reset is not available yet.
                   </p>
                 )}
 
@@ -513,30 +422,12 @@ function LoginFormContent() {
 
                 <button
                   type="submit"
-                  className="inline-flex h-11 w-full items-center justify-center rounded-xl bg-primary text-sm font-bold text-background transition-colors duration-150 hover:bg-[#FF9F56]"
+                  disabled={submitting}
+                  className="inline-flex h-11 w-full items-center justify-center rounded-xl bg-primary text-sm font-bold text-background transition-colors duration-150 hover:bg-[#FF9F56] disabled:cursor-not-allowed disabled:opacity-60"
                 >
-                  Login
+                  {submitting ? "Logging in..." : "Login"}
                 </button>
               </form>
-
-              {/* Demo Credentials Helper */}
-              <div className="mt-5 flex flex-col gap-2.5 rounded-xl border border-border bg-surface-secondary/80 p-3.5 text-xs sm:flex-row sm:items-center sm:justify-between">
-                <div className="text-text-muted">
-                  <p className="font-semibold text-secondary">
-                    Demo Preview Account (Mock Only)
-                  </p>
-                  <p className="mt-0.5 font-mono text-[11px] text-foreground">
-                    {DEMO_ACCOUNT.username} / {DEMO_ACCOUNT.password}
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={handleFillDemo}
-                  className="shrink-0 rounded-lg border border-border bg-surface px-3 py-1.5 font-semibold text-foreground transition-colors hover:border-success hover:text-success"
-                >
-                  Fill Demo
-                </button>
-              </div>
 
               {/* Register Link */}
               <p className="mt-5 text-center text-xs text-text-muted">
@@ -553,19 +444,5 @@ function LoginFormContent() {
         </section>
       </div>
     </main>
-  );
-}
-
-export default function LoginPage() {
-  return (
-    <Suspense
-      fallback={
-        <main className="mx-auto flex w-full max-w-5xl flex-1 items-center justify-center px-4 py-12 text-sm text-text-muted">
-          Loading login...
-        </main>
-      }
-    >
-      <LoginFormContent />
-    </Suspense>
   );
 }

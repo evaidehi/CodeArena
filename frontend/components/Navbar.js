@@ -3,6 +3,12 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
+import {
+  clearAuth,
+  getAuthSnapshot,
+  getServerAuthSnapshot,
+  subscribeAuth,
+} from "@/lib/auth";
 
 const navLinks = [
   { label: "Home", href: "/" },
@@ -12,37 +18,6 @@ const navLinks = [
   { label: "Quests", href: "/quests" },
   { label: "Community", href: "/community" },
 ];
-
-// Temporary client-side login state for previewing logged-out vs logged-in navbar states.
-// Replace with real authentication state later.
-const AUTH_STORAGE_KEY = "codearena_mock_logged_in";
-const AUTH_CHANGE_EVENT = "codearena-auth-change";
-
-function subscribeAuth(callback) {
-  window.addEventListener("storage", callback);
-  window.addEventListener(AUTH_CHANGE_EVENT, callback);
-  return () => {
-    window.removeEventListener("storage", callback);
-    window.removeEventListener(AUTH_CHANGE_EVENT, callback);
-  };
-}
-
-function getAuthSnapshot() {
-  return (
-    window.localStorage.getItem(AUTH_STORAGE_KEY) === "true" ||
-    window.sessionStorage.getItem(AUTH_STORAGE_KEY) === "true"
-  );
-}
-
-function getServerAuthSnapshot() {
-  return false;
-}
-
-function clearMockAuth() {
-  window.localStorage.removeItem(AUTH_STORAGE_KEY);
-  window.sessionStorage.removeItem(AUTH_STORAGE_KEY);
-  window.dispatchEvent(new Event(AUTH_CHANGE_EVENT));
-}
 
 export default function Navbar() {
   const pathname = usePathname();
@@ -87,7 +62,7 @@ export default function Navbar() {
   }, [isMenuOpen, isProfileOpen]);
 
   function handleLogout() {
-    clearMockAuth();
+    clearAuth();
     setOpenMenuPath(null);
     setOpenProfilePath(null);
     router.push("/login");

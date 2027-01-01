@@ -1,0 +1,110 @@
+const pool = require("../config/db");
+
+// Lists problems from the database. All filters are optional.
+async function listProblems({ difficulty, topic, q } = {}) {
+    const conditions = [];
+    const values = [];
+
+    if (difficulty) {
+        values.push(difficulty);
+        conditions.push(`difficulty = $${values.length}`);
+    }
+    if (topic) {
+        values.push(topic);
+        conditions.push(`topic = $${values.length}`);
+    }
+    if (q) {
+        values.push(`%${q}%`);
+        const i = values.length;
+        conditions.push(`(title ILIKE $${i} OR description ILIKE $${i} OR topic ILIKE $${i})`);
+    }
+
+    const where = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
+
+    const result = await pool.query(
+        `SELECT id, slug, title, description, difficulty, topic, xp_reward
+         FROM problems
+         ${where}
+         ORDER BY id ASC`,
+        values
+    );
+
+    return result.rows.map((row) => ({
+        id: row.id,
+        slug: row.slug,
+        title: row.title,
+        description: row.description,
+        difficulty: row.difficulty,
+        topic: row.topic,
+        xpReward: row.xp_reward
+    }));
+}
+
+// Returns one problem with its visible examples, or null when the slug does not exist.
+async function getProblemBySlug(slug) {
+    const result = await pool.query(
+        `SELECT id, slug, title, description, difficulty, topic,
+                input_format, output_format, constraints, xp_reward,
+                starter_code, hints
+         FROM problems
+         WHERE slug = $1
+         LIMIT 1`,
+        [slug]
+    );
+
+    if (result.rows.length === 0) {
+        return null;
+    }
+
+    const row = result.rows[0];
+
+    // Only visible test cases go to the browser. Hidden tests stay on the server.
+    const examples = await pool.query(
+        `SELECT id, input, expected_output, explanation
+         FROM test_cases
+         WHERE problem_id = $1 AND is_hidden = FALSE
+         ORDER BY order_index ASC, id ASC`,
+        [row.id]
+    );
+
+    // Acceptance rate is real: accepted practice submissions divided by all practice submissions.
+    const stats = await pool.query(
+        `SELECT COUNT(*)::int AS total,
+                COUNT(*) FILTER (WHERE status = 'Accepted')::int AS accepted
+         FROM submissions
+         WHERE problem_id = $1 AND contest_id IS NULL`,
+        [row.id]
+    );
+
+    const totalSubmissions = stats.rows[0].total;
+    const acceptedSubmissions = stats.rows[0].accepted;
+    const acceptanceRate = totalSubmissions > 0
+        ? Math.round((acceptedSubmissions / totalSubmissions) * 1000) / 10
+        : null;
+
+    return {
+        id: row.id,
+        slug: row.slug,
+        title: row.title,
+        description: row.description,
+        difficulty: row.difficulty,
+        topic: row.topic,
+        inputFormat: row.input_format,
+        outputFormat: row.output_format,
+        constraints: row.constraints,
+        xpReward: row.xp_reward,
+        totalSubmissions,
+        acceptedSubmissions,
+        acceptanceRate,
+        starterCode: row.starter_code,
+        hints: row.hints,
+        examples: examples.rows.map((item) => ({
+            id: item.id,
+            input: item.input,
+            output: item.expected_output,
+            explanation: item.explanation
+        }))
+    };
+}
+
+module.exports = { listProblems, getProblemBySlug };
