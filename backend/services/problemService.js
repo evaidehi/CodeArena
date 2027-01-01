@@ -107,4 +107,67 @@ async function getProblemBySlug(slug) {
     };
 }
 
-module.exports = { listProblems, getProblemBySlug };
+async function listSavedProblems(userId) {
+    const result = await pool.query(
+        `SELECT p.id, p.slug, p.title, p.description, p.difficulty, p.topic, p.xp_reward,
+                sp.created_at AS saved_at
+         FROM saved_problems sp
+         JOIN problems p ON p.id = sp.problem_id
+         WHERE sp.user_id = $1
+         ORDER BY sp.created_at DESC`,
+        [userId]
+    );
+
+    return result.rows.map((row) => ({
+        id: row.id,
+        slug: row.slug,
+        title: row.title,
+        description: row.description,
+        difficulty: row.difficulty,
+        topic: row.topic,
+        xpReward: row.xp_reward,
+        savedAt: row.saved_at
+    }));
+}
+
+async function saveProblem(userId, slug) {
+    const found = await pool.query(
+        "SELECT id FROM problems WHERE slug = $1 LIMIT 1",
+        [slug]
+    );
+    if (found.rows.length === 0) return null;
+
+    const problemId = found.rows[0].id;
+    await pool.query(
+        `INSERT INTO saved_problems (user_id, problem_id)
+         VALUES ($1, $2)
+         ON CONFLICT (user_id, problem_id) DO NOTHING`,
+        [userId, problemId]
+    );
+
+    return { saved: true, problemId, slug };
+}
+
+async function unsaveProblem(userId, slug) {
+    const found = await pool.query(
+        "SELECT id FROM problems WHERE slug = $1 LIMIT 1",
+        [slug]
+    );
+    if (found.rows.length === 0) return null;
+
+    const problemId = found.rows[0].id;
+    await pool.query(
+        "DELETE FROM saved_problems WHERE user_id = $1 AND problem_id = $2",
+        [userId, problemId]
+    );
+
+    return { saved: false, problemId, slug };
+}
+
+module.exports = {
+    listProblems,
+    getProblemBySlug,
+    listSavedProblems,
+    saveProblem,
+    unsaveProblem
+};

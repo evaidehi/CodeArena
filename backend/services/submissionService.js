@@ -11,8 +11,17 @@ function addDays(dateStr, days) {
     return date.toISOString().slice(0, 10);
 }
 
+const ALLOWED_SUBMISSION_STATUSES = new Set([
+    "Accepted",
+    "Wrong Answer",
+    "Time Limit Exceeded",
+    "Memory Limit Exceeded",
+    "Runtime Error",
+    "Compilation Error"
+]);
+
 // Saves one Practice submission (already judged). Updates XP, streak and solved count.
-async function saveSubmission({ userId, problem, code, language, isAccepted, executionTimeMs, memoryUsedKb }) {
+async function saveSubmission({ userId, problem, code, language, isAccepted, status: rawStatus, executionTimeMs, memoryUsedKb }) {
     const client = await pool.connect();
 
     try {
@@ -35,7 +44,9 @@ async function saveSubmission({ userId, problem, code, language, isAccepted, exe
         }
 
         const user = userResult.rows[0];
-        const status = isAccepted ? "Accepted" : "Wrong Answer";
+        const status = ALLOWED_SUBMISSION_STATUSES.has(rawStatus)
+            ? rawStatus
+            : (isAccepted ? "Accepted" : "Wrong Answer");
 
         const inserted = await client.query(
             `INSERT INTO submissions (user_id, problem_id, code, language, status, execution_time, memory_used)
@@ -229,4 +240,34 @@ async function getUserSubmissions(userId, limit = 50) {
     }));
 }
 
-module.exports = { saveSubmission, getUserStats, getUserSubmissions };
+// One Practice submission detail for the owning user only.
+async function getSubmissionById(userId, submissionId) {
+    const result = await pool.query(
+        `SELECT s.id, s.problem_id, p.slug AS problem_slug, p.title AS problem_title,
+                s.language, s.status, s.code, s.execution_time, s.memory_used, s.submitted_at
+         FROM submissions s
+         JOIN problems p ON p.id = s.problem_id
+         WHERE s.id = $1 AND s.user_id = $2 AND s.contest_id IS NULL
+         LIMIT 1`,
+        [submissionId, userId]
+    );
+
+    if (result.rows.length === 0) return null;
+    const row = result.rows[0];
+
+    return {
+        id: row.id,
+        problemId: row.problem_id,
+        problemSlug: row.problem_slug,
+        problemTitle: row.problem_title,
+        language: row.language,
+        status: row.status,
+        accepted: row.status === "Accepted",
+        code: row.code,
+        executionTimeMs: row.execution_time === null ? null : Number(row.execution_time),
+        memoryUsedKb: row.memory_used === null ? null : Number(row.memory_used),
+        submittedAt: row.submitted_at
+    };
+}
+
+module.exports = { saveSubmission, getUserStats, getUserSubmissions, getSubmissionById };

@@ -373,14 +373,15 @@ async function runJudge({ problem, code, language }) {
     let maxMemory = 0;
     let compileMessage = "";
     let runtimeMessage = "";
-    let failedTest = null;
-    let hiddenFailed = false;
+    let firstFailedTest = null;
     let hasTimeLimit = false;
     let hasRuntimeError = false;
     let hasCompileError = false;
 
-    results.forEach((result, index) => {
+    const testResults = results.map((result, index) => {
         const testCase = testCases[index];
+        const testNumber = index + 1;
+        const isHidden = Boolean(testCase.is_hidden);
         const statusId = Number(result && result.status && result.status.id);
         const time = Number(result && result.time) || 0;
         const memory = Number(result && result.memory) || 0;
@@ -388,60 +389,85 @@ async function runJudge({ problem, code, language }) {
         if (time > maxTime) maxTime = time;
         if (memory > maxMemory) maxMemory = memory;
 
-        if (statusId === 6) {
-            hasCompileError = true;
-            if (!compileMessage) compileMessage = firstLines(result.compile_output || result.message, 600);
-            return;
-        }
-        if (statusId === 5) {
-            hasTimeLimit = true;
-            return;
-        }
-        if (statusId >= 7 && statusId <= 12) {
-            hasRuntimeError = true;
-            if (!runtimeMessage) runtimeMessage = firstLines(result.stderr || result.message, 400);
-            return;
-        }
-        if (statusId === 13 || statusId === 14) {
-            hasRuntimeError = true;
-            if (!runtimeMessage) runtimeMessage = firstLines(result.message, 400);
-            return;
-        }
+        const stderrText = firstLines(result && (result.stderr || result.message), 400);
+        const compileText = firstLines(result && (result.compile_output || result.message), 600);
+        const isSyntaxError = statusId === 6 || /\b(SyntaxError|IndentationError|TabError)\b/.test(stderrText);
 
-        const output = normalizeOutput(result.stdout);
+        let itemVerdict = "Accepted";
+        let ok = false;
+        let itemError = "";
+        let output = "";
         const expected = normalizeOutput(testCase.expected_output);
-        const ok = output === expected;
 
-        if (ok) {
-            passed += 1;
-            return;
+        if (isSyntaxError) {
+            hasCompileError = true;
+            itemVerdict = "Compilation Error";
+            itemError = compileText || stderrText;
+            if (!compileMessage) compileMessage = itemError;
+        } else if (statusId === 5) {
+            hasTimeLimit = true;
+            itemVerdict = "Time Limit Exceeded";
+            itemError = "Execution exceeded the 2 second time limit.";
+        } else if (statusId >= 7 && statusId <= 14) {
+            hasRuntimeError = true;
+            itemVerdict = "Runtime Error";
+            itemError = stderrText;
+            if (!runtimeMessage) runtimeMessage = stderrText;
+        } else {
+            output = normalizeOutput(result && result.stdout);
+            ok = output === expected;
+            if (ok) {
+                passed += 1;
+            } else {
+                itemVerdict = "Wrong Answer";
+            }
         }
 
-        if (testCase.is_hidden) {
-            hiddenFailed = true;
-        } else if (!failedTest) {
-            failedTest = {
-                index,
-                input: testCase.input,
-                expected,
-                got: output
-            };
+        if (!ok && !firstFailedTest) {
+            firstFailedTest = isHidden
+                ? {
+                    testNumber,
+                    verdict: itemVerdict,
+                    isHidden: true
+                }
+                : {
+                    testNumber,
+                    verdict: itemVerdict,
+                    isHidden: false,
+                    input: testCase.input,
+                    expected,
+                    got: output,
+                    error: itemError
+                };
         }
+
+        return {
+            testNumber,
+            passed: ok,
+            verdict: itemVerdict,
+            isHidden
+        };
     });
 
     let verdict = "Accepted";
+    let reason = "All test cases passed.";
     if (hasCompileError) {
-        verdict = "Compile Error";
+        verdict = "Compilation Error";
+        reason = "Your code could not compile or has a syntax error.";
     } else if (hasTimeLimit) {
         verdict = "Time Limit Exceeded";
+        reason = "Your code took too long to finish on a test case.";
     } else if (hasRuntimeError) {
         verdict = "Runtime Error";
+        reason = "Your code crashed while running a test case.";
     } else if (passed !== testCases.length) {
         verdict = "Wrong Answer";
+        reason = "Your output did not match the expected output.";
     }
 
     return {
         verdict,
+        reason,
         accepted: verdict === "Accepted",
         passed,
         total: testCases.length,
@@ -449,8 +475,10 @@ async function runJudge({ problem, code, language }) {
         memory: maxMemory,
         compileMessage,
         runtimeMessage,
-        failedTest,
-        hiddenFailed
+        firstFailedTest,
+        failedTest: firstFailedTest && !firstFailedTest.isHidden ? firstFailedTest : null,
+        hiddenFailed: Boolean(firstFailedTest && firstFailedTest.isHidden),
+        testResults
     };
 }
 

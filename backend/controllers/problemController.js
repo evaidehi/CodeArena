@@ -1,4 +1,10 @@
-const { listProblems, getProblemBySlug } = require("../services/problemService");
+const {
+    listProblems,
+    getProblemBySlug,
+    listSavedProblems,
+    saveProblem,
+    unsaveProblem
+} = require("../services/problemService");
 const { analyzeCode } = require("../services/aiAnalysisService");
 const { saveSubmission } = require("../services/submissionService");
 const { runJudge, runSample } = require("../services/judgeService");
@@ -85,10 +91,11 @@ async function submit(req, res) {
 
         // 2. Get AI feedback and complexity for the result card.
         let analysis = null;
+        let analysisUnavailable = false;
         try {
             analysis = await analyzeCode({ problem, code, language });
         } catch (aiError) {
-            if (aiError.code !== "UPSTREAM") throw aiError;
+            analysisUnavailable = true;
             console.error("Submit AI review error:", aiError.message);
         }
 
@@ -104,11 +111,12 @@ async function submit(req, res) {
             code,
             language,
             isAccepted: judge.accepted === true,
+            status: judge.verdict,
             executionTimeMs: Math.round((Number(judge.time) || 0) * 1000),
             memoryUsedKb: Number(judge.memory) || null
         });
 
-        return res.status(201).json({ analysis, judge, ...saved });
+        return res.status(201).json({ analysis, analysisUnavailable, judge, ...saved });
     } catch (error) {
         if (error.code === "MISSING_KEY") {
             console.error("Submit error: GEMINI_API_KEY is missing");
@@ -203,4 +211,53 @@ async function run(req, res) {
     }
 }
 
-module.exports = { list, getOne, run, submit };
+// GET /api/problems/saved
+async function listSaved(req, res) {
+    try {
+        const problems = await listSavedProblems(req.user.id);
+        return res.status(200).json({ problems });
+    } catch (error) {
+        console.error("List saved problems error:", error.message);
+        return res.status(500).json({ error: "Could not load saved problems." });
+    }
+}
+
+// POST /api/problems/:slug/save
+async function saveOne(req, res) {
+    const slug = String(req.params.slug || "").trim().toLowerCase();
+    if (!slug || !/^[a-z0-9-]{1,120}$/.test(slug)) {
+        return res.status(400).json({ error: "Invalid problem name." });
+    }
+
+    try {
+        const result = await saveProblem(req.user.id, slug);
+        if (!result) {
+            return res.status(404).json({ error: "Problem not found." });
+        }
+        return res.status(200).json(result);
+    } catch (error) {
+        console.error("Save problem error:", error.message);
+        return res.status(500).json({ error: "Could not save this problem." });
+    }
+}
+
+// DELETE /api/problems/:slug/save
+async function unsaveOne(req, res) {
+    const slug = String(req.params.slug || "").trim().toLowerCase();
+    if (!slug || !/^[a-z0-9-]{1,120}$/.test(slug)) {
+        return res.status(400).json({ error: "Invalid problem name." });
+    }
+
+    try {
+        const result = await unsaveProblem(req.user.id, slug);
+        if (!result) {
+            return res.status(404).json({ error: "Problem not found." });
+        }
+        return res.status(200).json(result);
+    } catch (error) {
+        console.error("Unsave problem error:", error.message);
+        return res.status(500).json({ error: "Could not remove this saved problem." });
+    }
+}
+
+module.exports = { list, getOne, run, submit, listSaved, saveOne, unsaveOne };

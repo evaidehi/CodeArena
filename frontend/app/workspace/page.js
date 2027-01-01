@@ -89,6 +89,12 @@ function WorkspaceContent() {
   const [submissions, setSubmissions] = useState([]);
   const [submissionsLoading, setSubmissionsLoading] = useState(false);
   const [submissionsError, setSubmissionsError] = useState("");
+  const [selectedSubmission, setSelectedSubmission] = useState(null);
+  const [detailLoading, setDetailLoading] = useState(false);
+
+  // Saved problem state
+  const [savedSlugs, setSavedSlugs] = useState([]);
+  const [savingProblem, setSavingProblem] = useState(false);
 
   // Bottom results panel state
   const [bottomTab, setBottomTab] = useState("cases"); // "cases" | "custom" | "output"
@@ -135,6 +141,14 @@ function WorkspaceContent() {
       if (!problemParam) {
         router.replace(`/workspace?problem=${detailData.problem.slug}`);
       }
+
+      const token = getToken();
+      if (token) {
+        const savedData = await apiRequest("/api/problems/saved", { token }).catch(() => null);
+        if (savedData && Array.isArray(savedData.problems)) {
+          setSavedSlugs(savedData.problems.map((item) => item.slug));
+        }
+      }
     } catch (err) {
       setError(err.message || "Could not load this problem. Please try again.");
     } finally {
@@ -173,9 +187,46 @@ function WorkspaceContent() {
   // Load past submissions whenever the Submissions tab is opened.
   useEffect(() => {
     if (leftTab === "submissions") {
+      setSelectedSubmission(null);
       loadSubmissions();
     }
   }, [leftTab, loadSubmissions]);
+
+  async function handleViewSubmission(id) {
+    const token = getToken();
+    if (!token) return;
+    setDetailLoading(true);
+    setSubmissionsError("");
+    try {
+      const data = await apiRequest(`/api/submissions/${id}`, { token });
+      setSelectedSubmission(data.submission || null);
+    } catch (err) {
+      setSubmissionsError(err.message || "Could not load submission details.");
+    } finally {
+      setDetailLoading(false);
+    }
+  }
+
+  async function handleToggleSaveProblem() {
+    if (!problem) return;
+    const token = getToken();
+    if (!token) return;
+    const isSaved = savedSlugs.includes(problem.slug);
+    setSavingProblem(true);
+    try {
+      await apiRequest(`/api/problems/${encodeURIComponent(problem.slug)}/save`, {
+        method: isSaved ? "DELETE" : "POST",
+        token,
+      });
+      setSavedSlugs((prev) =>
+        isSaved ? prev.filter((item) => item !== problem.slug) : [...prev, problem.slug]
+      );
+    } catch {
+      // Ignore transient save errors
+    } finally {
+      setSavingProblem(false);
+    }
+  }
 
   // Clear AI analysis and result state when the problem changes
   useEffect(() => {
@@ -578,6 +629,7 @@ function WorkspaceContent() {
       const result = data.analysis || null;
       const judge = data.judge || null;
       const accepted = judge ? judge.accepted === true : result ? result.isAccepted === true : false;
+      const verdictHeading = judge ? judge.verdict : (accepted ? "Accepted" : "Wrong Answer");
       const xpEarned = Number(data.xpEarned) || 0;
 
       let message = "Submission saved to the database.";
@@ -586,15 +638,18 @@ function WorkspaceContent() {
       } else if (accepted) {
         message += " You already solved this problem before, so no extra XP.";
       }
-      message += judge
-        ? ` Checked against ${judge.total} real test cases.`
-        : " This verdict is from AI code review.";
 
       setAnalysis(result);
+      setAnalysisError(
+        !result || data.analysisUnavailable
+          ? "AI analysis unavailable"
+          : ""
+      );
       setLeftTab("ai");
       setExecutionResult({
         mode: "submit",
-        verdict: accepted ? "Accepted" : "Not Accepted",
+        verdict: verdictHeading,
+        reason: judge ? judge.reason : "",
         accepted,
         aiVerdict: result ? result.verdict : "",
         summary: result ? result.summary : "",
@@ -610,16 +665,37 @@ function WorkspaceContent() {
     } catch (err) {
       const message = err.message || "Could not submit your code. Please try again.";
       setAnalysis(null);
-      setAnalysisError(message);
+      setAnalysisError("AI analysis unavailable");
       setExecutionResult({
         mode: "submit",
-        verdict: "Not Accepted",
+        verdict: "Submission Failed",
+        reason: message,
         accepted: false,
         message,
         results: [],
       });
     } finally {
       setIsRunning(false);
+      setAnalysisLoading(false);
+    }
+  }
+
+  async function handleRetryAnalysis() {
+    if (!currentCode.trim()) return;
+    setAnalysisLoading(true);
+    setAnalysisError("");
+    try {
+      const result = await analyzeCurrentCode();
+      if (executionResult && executionResult.mode === "submit") {
+        // AI must never change the Judge0 verdict.
+        result.isAccepted = executionResult.accepted === true;
+        if (!executionResult.accepted) result.verdict = executionResult.verdict;
+      }
+      setAnalysis(result);
+    } catch {
+      setAnalysis(null);
+      setAnalysisError("AI analysis unavailable");
+    } finally {
       setAnalysisLoading(false);
     }
   }
@@ -691,8 +767,21 @@ function WorkspaceContent() {
           </div>
         </div>
 
-        {/* Right Controls: Focus Mode, Language, Run, Submit */}
+        {/* Right Controls: Save, Focus Mode, Language, Run, Submit */}
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={handleToggleSaveProblem}
+            disabled={savingProblem}
+            className={`rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+              savedSlugs.includes(problem.slug)
+                ? "border-secondary/50 bg-secondary/15 text-secondary"
+                : "border-border bg-surface-secondary text-text-muted hover:border-secondary/50 hover:text-foreground"
+            }`}
+          >
+            {savedSlugs.includes(problem.slug) ? "Saved" : "Save"}
+          </button>
+
           <button
             type="button"
             onClick={toggleFocusMode}
@@ -958,12 +1047,20 @@ function WorkspaceContent() {
             )}
 
             {analysisError && (
-              <p
+              <div
                 role="alert"
-                className="rounded-xl border border-[#FB7185]/45 bg-[#FB7185]/10 p-3 text-xs text-[#FBCFE8]"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#FB7185]/45 bg-[#FB7185]/10 p-3 text-xs text-[#FBCFE8]"
               >
-                {analysisError}
-              </p>
+                <span>{analysisError}</span>
+                <button
+                  type="button"
+                  onClick={handleRetryAnalysis}
+                  disabled={analysisLoading}
+                  className="rounded-lg border border-[#FB7185]/50 bg-surface px-2.5 py-1 text-[11px] font-semibold text-foreground hover:border-primary disabled:opacity-60"
+                >
+                  Retry
+                </button>
+              </div>
             )}
 
             {analysis && (
@@ -1097,40 +1194,94 @@ function WorkspaceContent() {
                 </p>
               )}
 
-              {submissions.length > 0 && (
-                <div className="space-y-2">
-                  {submissions.map((item) => (
-                    <div
-                      key={item.id}
-                      className="rounded-xl border border-border bg-surface-secondary p-3 text-xs"
-                    >
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <Link
-                          href={`/workspace?problem=${encodeURIComponent(item.problemSlug)}`}
-                          className="font-semibold text-foreground hover:text-primary hover:underline"
-                        >
-                          {item.problemTitle}
-                        </Link>
-                        <span
-                          className={`rounded-md border px-2 py-0.5 text-[10px] font-semibold ${
-                            item.accepted
-                              ? "border-success/40 bg-success/15 text-success"
-                              : "border-[#FB7185]/40 bg-[#FB7185]/15 text-[#FB7185]"
-                          }`}
-                        >
-                          {item.accepted ? "Accepted" : item.status}
-                        </span>
-                      </div>
+              {detailLoading && (
+                <p className="rounded-xl border border-border bg-surface-secondary p-3 text-xs text-text-muted">
+                  Loading submission details...
+                </p>
+              )}
 
-                      <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-text-muted">
-                        <span>{formatSubmittedAt(item.submittedAt)}</span>
-                        <span>{languageLabel(item.language)}</span>
-                        <span>Time: {formatTimeMs(item.executionTimeMs)}</span>
-                        <span>Memory: {formatMemoryKb(item.memoryUsedKb)}</span>
-                      </div>
+              {selectedSubmission ? (
+                <div className="space-y-3 rounded-xl border border-border bg-surface-secondary p-3.5 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setSelectedSubmission(null)}
+                      className="font-semibold text-primary hover:underline"
+                    >
+                      ← Back to list
+                    </button>
+                    <span
+                      className={`rounded-md border px-2 py-0.5 text-[10px] font-semibold ${
+                        selectedSubmission.accepted
+                          ? "border-success/40 bg-success/15 text-success"
+                          : "border-[#FB7185]/40 bg-[#FB7185]/15 text-[#FB7185]"
+                      }`}
+                    >
+                      {selectedSubmission.accepted ? "Accepted" : selectedSubmission.status}
+                    </span>
+                  </div>
+
+                  <div>
+                    <p className="font-semibold text-foreground">
+                      {selectedSubmission.problemTitle}
+                    </p>
+                    <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-text-muted">
+                      <span>{formatSubmittedAt(selectedSubmission.submittedAt)}</span>
+                      <span>{languageLabel(selectedSubmission.language)}</span>
+                      <span>Time: {formatTimeMs(selectedSubmission.executionTimeMs)}</span>
+                      <span>Memory: {formatMemoryKb(selectedSubmission.memoryUsedKb)}</span>
                     </div>
-                  ))}
+                  </div>
+
+                  <pre className="max-h-72 overflow-auto rounded-lg border border-border bg-[#120e22] p-3 font-mono text-[11px] text-foreground">
+                    {selectedSubmission.code}
+                  </pre>
                 </div>
+              ) : (
+                submissions.length > 0 && (
+                  <div className="space-y-2">
+                    {submissions.map((item) => (
+                      <div
+                        key={item.id}
+                        className="rounded-xl border border-border bg-surface-secondary p-3 text-xs"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <Link
+                            href={`/workspace?problem=${encodeURIComponent(item.problemSlug)}`}
+                            className="font-semibold text-foreground hover:text-primary hover:underline"
+                          >
+                            {item.problemTitle}
+                          </Link>
+                          <div className="flex items-center gap-2">
+                            <span
+                              className={`rounded-md border px-2 py-0.5 text-[10px] font-semibold ${
+                                item.accepted
+                                  ? "border-success/40 bg-success/15 text-success"
+                                  : "border-[#FB7185]/40 bg-[#FB7185]/15 text-[#FB7185]"
+                              }`}
+                            >
+                              {item.accepted ? "Accepted" : item.status}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => handleViewSubmission(item.id)}
+                              className="rounded border border-border bg-surface px-2 py-0.5 text-[10px] font-semibold text-text-muted hover:border-primary/50 hover:text-foreground"
+                            >
+                              View
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-text-muted">
+                          <span>{formatSubmittedAt(item.submittedAt)}</span>
+                          <span>{languageLabel(item.language)}</span>
+                          <span>Time: {formatTimeMs(item.executionTimeMs)}</span>
+                          <span>Memory: {formatMemoryKb(item.memoryUsedKb)}</span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )
               )}
             </div>
           )}
@@ -1354,6 +1505,11 @@ function WorkspaceContent() {
                           >
                             {executionResult.verdict}
                           </p>
+                          {executionResult.reason && (
+                            <p className="mt-0.5 text-xs text-foreground">
+                              {executionResult.reason}
+                            </p>
+                          )}
                           {executionResult.aiVerdict && (
                             <p className="mt-1 font-semibold text-foreground">
                               {executionResult.aiVerdict}
@@ -1373,31 +1529,65 @@ function WorkspaceContent() {
                             {executionResult.message}
                           </p>
                           {executionResult.judge && (
-                            <div className="mt-2 space-y-1.5 border-t border-border/60 pt-2 text-[11px] text-text-muted">
+                            <div className="mt-2 space-y-2 border-t border-border/60 pt-2 text-[11px] text-text-muted">
                               <p className="font-semibold text-foreground">
                                 Passed {executionResult.judge.passed} / {executionResult.judge.total} test cases
                                 {executionResult.judge.time ? ` · ${executionResult.judge.time} s` : ""}
                                 {executionResult.judge.memory ? ` · ${executionResult.judge.memory} KB` : ""}
                               </p>
-                              {executionResult.judge.failedTest && (
-                                <div className="space-y-1 rounded-lg border border-border bg-surface-secondary p-2.5 font-mono">
-                                  <p>
-                                    <span className="font-sans font-semibold text-text-muted">Input: </span>
-                                    <span className="whitespace-pre-wrap text-foreground">{executionResult.judge.failedTest.input}</span>
-                                  </p>
-                                  <p>
-                                    <span className="font-sans font-semibold text-text-muted">Expected: </span>
-                                    <span className="whitespace-pre-wrap text-success">{executionResult.judge.failedTest.expected}</span>
-                                  </p>
-                                  <p>
-                                    <span className="font-sans font-semibold text-text-muted">Your output: </span>
-                                    <span className="whitespace-pre-wrap text-[#FB7185]">{executionResult.judge.failedTest.got || "(no output)"}</span>
-                                  </p>
+
+                              {Array.isArray(executionResult.judge.testResults) && executionResult.judge.testResults.length > 0 && (
+                                <div className="flex flex-wrap gap-1.5">
+                                  {executionResult.judge.testResults.map((tr) => (
+                                    <span
+                                      key={tr.testNumber}
+                                      className={`rounded-md border px-2 py-0.5 text-[10px] font-semibold ${
+                                        tr.passed
+                                          ? "border-success/40 bg-success/15 text-success"
+                                          : "border-[#FB7185]/40 bg-[#FB7185]/15 text-[#FB7185]"
+                                      }`}
+                                    >
+                                      Test {tr.testNumber}: {tr.passed ? "Passed" : "Failed"}
+                                    </span>
+                                  ))}
                                 </div>
                               )}
-                              {executionResult.judge.hiddenFailed && !executionResult.judge.failedTest && (
-                                <p>A hidden test case failed.</p>
+
+                              {executionResult.judge.firstFailedTest && (
+                                executionResult.judge.firstFailedTest.isHidden ? (
+                                  <div className="rounded-lg border border-[#FB7185]/35 bg-surface-secondary p-2.5 text-xs">
+                                    <p className="font-semibold text-[#FB7185]">
+                                      First Failed Test: Test {executionResult.judge.firstFailedTest.testNumber} (Hidden) — {executionResult.judge.firstFailedTest.verdict}
+                                    </p>
+                                  </div>
+                                ) : (
+                                  <div className="space-y-1 rounded-lg border border-[#FB7185]/35 bg-surface-secondary p-2.5 font-mono">
+                                    <p className="font-sans font-semibold text-[#FB7185]">
+                                      First Failed Test: Test {executionResult.judge.firstFailedTest.testNumber} — {executionResult.judge.firstFailedTest.verdict}
+                                    </p>
+                                    <p>
+                                      <span className="font-sans font-semibold text-text-muted">Input: </span>
+                                      <span className="whitespace-pre-wrap text-foreground">{executionResult.judge.firstFailedTest.input}</span>
+                                    </p>
+                                    <p>
+                                      <span className="font-sans font-semibold text-text-muted">Expected output: </span>
+                                      <span className="whitespace-pre-wrap text-success">{executionResult.judge.firstFailedTest.expected}</span>
+                                    </p>
+                                    {executionResult.judge.firstFailedTest.error ? (
+                                      <p>
+                                        <span className="font-sans font-semibold text-text-muted">Error: </span>
+                                        <span className="whitespace-pre-wrap text-[#FB7185]">{executionResult.judge.firstFailedTest.error}</span>
+                                      </p>
+                                    ) : (
+                                      <p>
+                                        <span className="font-sans font-semibold text-text-muted">Your output: </span>
+                                        <span className="whitespace-pre-wrap text-[#FB7185]">{executionResult.judge.firstFailedTest.got || "(no output)"}</span>
+                                      </p>
+                                    )}
+                                  </div>
+                                )
                               )}
+
                               {executionResult.judge.compileMessage && (
                                 <pre className="overflow-x-auto whitespace-pre-wrap rounded-lg border border-border bg-surface-secondary p-2.5 font-mono text-[11px] text-[#FB7185]">
                                   {executionResult.judge.compileMessage}

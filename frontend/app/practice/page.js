@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { apiRequest } from "@/lib/auth";
+import { apiRequest, getToken } from "@/lib/auth";
 
 const DIFFICULTIES = ["All", "Easy", "Medium", "Hard"];
 
@@ -32,6 +32,9 @@ export default function PracticePage() {
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedDifficulty, setSelectedDifficulty] = useState("All");
   const [selectedTopic, setSelectedTopic] = useState("All");
+  const [savedOnly, setSavedOnly] = useState(false);
+  const [savedSlugs, setSavedSlugs] = useState([]);
+  const [savingSlug, setSavingSlug] = useState("");
 
   const loadProblems = useCallback(async () => {
     setLoading(true);
@@ -40,12 +43,41 @@ export default function PracticePage() {
     try {
       const data = await apiRequest("/api/problems");
       setProblems(Array.isArray(data.problems) ? data.problems : []);
+
+      const token = getToken();
+      if (token) {
+        const savedData = await apiRequest("/api/problems/saved", { token }).catch(() => null);
+        if (savedData && Array.isArray(savedData.problems)) {
+          setSavedSlugs(savedData.problems.map((item) => item.slug));
+        }
+      }
     } catch (err) {
       setError(err.message || "Could not load problems. Please try again.");
     } finally {
       setLoading(false);
     }
   }, []);
+
+  async function handleToggleSave(slug) {
+    const token = getToken();
+    if (!token) return;
+
+    const isSaved = savedSlugs.includes(slug);
+    setSavingSlug(slug);
+    try {
+      await apiRequest(`/api/problems/${encodeURIComponent(slug)}/save`, {
+        method: isSaved ? "DELETE" : "POST",
+        token,
+      });
+      setSavedSlugs((prev) =>
+        isSaved ? prev.filter((item) => item !== slug) : [...prev, slug]
+      );
+    } catch {
+      // Ignore transient save errors
+    } finally {
+      setSavingSlug("");
+    }
+  }
 
   useEffect(() => {
     loadProblems();
@@ -79,18 +111,22 @@ export default function PracticePage() {
       description.toLowerCase().includes(normalizedQuery) ||
       topic.toLowerCase().includes(normalizedQuery);
 
-    return matchesDifficulty && matchesTopic && matchesSearch;
+    const matchesSaved = !savedOnly || savedSlugs.includes(problem.slug);
+
+    return matchesDifficulty && matchesTopic && matchesSearch && matchesSaved;
   });
 
   const hasActiveFilters =
     normalizedQuery !== "" ||
     selectedDifficulty !== "All" ||
-    selectedTopic !== "All";
+    selectedTopic !== "All" ||
+    savedOnly;
 
   function handleResetFilters() {
     setSearchQuery("");
     setSelectedDifficulty("All");
     setSelectedTopic("All");
+    setSavedOnly(false);
   }
 
   return (
@@ -211,6 +247,19 @@ export default function PracticePage() {
             );
           })}
 
+          <button
+            type="button"
+            onClick={() => setSavedOnly((prev) => !prev)}
+            aria-pressed={savedOnly}
+            className={`rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors duration-150 ${
+              savedOnly
+                ? "border-primary bg-primary/20 text-primary"
+                : "border-border bg-background/60 text-text-muted hover:bg-surface-secondary hover:text-foreground"
+            }`}
+          >
+            Saved ({savedSlugs.length})
+          </button>
+
           {hasActiveFilters && (
             <button
               type="button"
@@ -280,7 +329,7 @@ export default function PracticePage() {
                   </p>
                 </div>
 
-                <div className="flex items-center justify-between gap-3 border-t border-border/70 pt-3.5">
+                <div className="flex items-center justify-between gap-2 border-t border-border/70 pt-3.5">
                   <div className="text-xs text-text-muted">
                     Reward{" "}
                     <strong className="ml-1 font-semibold tabular-nums text-foreground">
@@ -288,12 +337,27 @@ export default function PracticePage() {
                     </strong>
                   </div>
 
-                  <Link
-                    href={`/workspace?problem=${problem.slug}`}
-                    className="inline-flex items-center rounded-xl bg-primary px-4 py-1.5 text-xs font-bold text-background transition-colors duration-150 hover:bg-[#FF9F56]"
-                  >
-                    Solve →
-                  </Link>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => handleToggleSave(problem.slug)}
+                      disabled={savingSlug === problem.slug}
+                      className={`rounded-xl border px-3 py-1.5 text-xs font-semibold transition-colors ${
+                        savedSlugs.includes(problem.slug)
+                          ? "border-secondary/60 bg-secondary/15 text-secondary"
+                          : "border-border bg-surface-secondary text-text-muted hover:border-secondary/50 hover:text-foreground"
+                      }`}
+                    >
+                      {savedSlugs.includes(problem.slug) ? "Saved" : "Save"}
+                    </button>
+
+                    <Link
+                      href={`/workspace?problem=${problem.slug}`}
+                      className="inline-flex items-center rounded-xl bg-primary px-4 py-1.5 text-xs font-bold text-background transition-colors duration-150 hover:bg-[#FF9F56]"
+                    >
+                      Solve →
+                    </Link>
+                  </div>
                 </div>
               </article>
             );
