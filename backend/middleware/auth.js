@@ -18,5 +18,24 @@ function requireAuth(req, res, next) {
     }
 }
 
-module.exports = { requireAuth };
+// Attaches req.user if a valid Bearer token is present; otherwise leaves req.user = null.
+function optionalAuth(req, res, next) {
+    const header = req.headers.authorization || "";
+    const [scheme, token] = header.split(" ");
+
+    if (scheme !== "Bearer" || !token) {
+        req.user = null;
+        return next();
+    }
+
+    try {
+        const payload = verifyToken(token);
+        req.user = { id: payload.userId, username: payload.username };
+    } catch {
+        req.user = null;
+    }
+    return next();
+}
+
+module.exports = { requireAuth, optionalAuth };
 

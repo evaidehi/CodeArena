@@ -13,7 +13,11 @@ async function analyze(req, res) {
         return res.status(400).json({ error: "Invalid problem name." });
     }
 
-    const { code, language } = req.body || {};
+    const { code, language, contestId } = req.body || {};
+
+    if (contestId !== undefined && contestId !== null && String(contestId).trim() !== "") {
+        return res.status(403).json({ error: "AI analysis is disabled during contests." });
+    }
 
     if (typeof code !== "string" || !code.trim()) {
         return res.status(400).json({ error: "Write some code first, then ask for analysis." });

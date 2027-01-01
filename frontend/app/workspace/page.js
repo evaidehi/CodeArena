@@ -523,6 +523,17 @@ function WorkspaceContent() {
       throw new Error("Please log in to submit your code.");
     }
 
+    if (contestParam) {
+      return apiRequest(
+        `/api/contests/${encodeURIComponent(contestParam)}/submit`,
+        {
+          method: "POST",
+          body: { problemSlug: problem.slug, code: currentCode, language },
+          token,
+        }
+      );
+    }
+
     return apiRequest(
       `/api/problems/${encodeURIComponent(problem.slug)}/submit`,
       {
@@ -631,9 +642,16 @@ function WorkspaceContent() {
       const accepted = judge ? judge.accepted === true : result ? result.isAccepted === true : false;
       const verdictHeading = judge ? judge.verdict : (accepted ? "Accepted" : "Wrong Answer");
       const xpEarned = Number(data.xpEarned) || 0;
+      const pointsEarned = Number(data.pointsEarned) || 0;
 
       let message = "Submission saved to the database.";
-      if (xpEarned > 0) {
+      if (contestParam) {
+        if (pointsEarned > 0) {
+          message += ` +${pointsEarned} contest points earned.`;
+        } else if (accepted) {
+          message += " Already solved in this contest (no extra points).";
+        }
+      } else if (xpEarned > 0) {
         message += ` +${xpEarned} XP earned.`;
       } else if (accepted) {
         message += " You already solved this problem before, so no extra XP.";
@@ -641,11 +659,15 @@ function WorkspaceContent() {
 
       setAnalysis(result);
       setAnalysisError(
-        !result || data.analysisUnavailable
-          ? "AI analysis unavailable"
-          : ""
+        data.aiDisabled
+          ? "AI analysis is disabled during contests."
+          : !result || data.analysisUnavailable
+            ? "AI analysis unavailable"
+            : ""
       );
-      setLeftTab("ai");
+      if (!contestParam) {
+        setLeftTab("ai");
+      }
       setExecutionResult({
         mode: "submit",
         verdict: verdictHeading,
@@ -725,7 +747,7 @@ function WorkspaceContent() {
       <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-border bg-surface px-3 py-2.5 sm:px-4">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           <Link
-            href="/practice"
+            href={contestParam ? `/contests/${encodeURIComponent(contestParam)}` : "/practice"}
             className="rounded-lg border border-border bg-surface-secondary px-2.5 py-1 text-[11px] font-semibold text-text-muted transition-colors hover:border-primary/50 hover:text-foreground"
           >
             ← {contextLabel}
@@ -876,7 +898,7 @@ function WorkspaceContent() {
           <div className="flex shrink-0 gap-1.5 border-b border-border pb-2 text-xs">
             {[
               { key: "description", label: "Description" },
-              { key: "ai", label: "AI Analysis" },
+              ...(!contestParam ? [{ key: "ai", label: "AI Analysis" }] : []),
               { key: "submissions", label: "Submissions" },
             ].map((tab) => {
               const active = leftTab === tab.key;
