@@ -6,6 +6,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { LANGUAGES } from "@/lib/workspaceProblems";
 import CodeEditor from "@/components/CodeEditor";
 import { apiRequest, getStoredUser, getToken, updateStoredUser } from "@/lib/auth";
+import { clearMentorContext, setMentorContext } from "@/lib/mentorContext";
 
 const DIFFICULTY_BADGE = {
   Easy: "border-success/40 bg-success/15 text-success",
@@ -405,6 +406,34 @@ function WorkspaceContent() {
     window.addEventListener("keydown", handleShortcut);
     return () => window.removeEventListener("keydown", handleShortcut);
   }, []);
+
+  // Share current Workspace code with AI Mentor (disabled in contest/battle mode).
+  useEffect(() => {
+    if (!problem || contestParam || battleParam || roomParam) {
+      clearMentorContext();
+      return () => clearMentorContext();
+    }
+    const key = `${problem.slug}:${language}`;
+    const starter = problem.starterCode || {};
+    const liveCode = codeByKey[key] ?? starter[language] ?? "";
+    const lastErr =
+      executionResult?.judge?.compileMessage ||
+      executionResult?.judge?.runtimeMessage ||
+      executionResult?.run?.compileMessage ||
+      executionResult?.run?.runtimeMessage ||
+      "";
+    const lastVerdict =
+      executionResult?.judge?.verdict || executionResult?.run?.verdict || "";
+    setMentorContext({
+      page: "workspace",
+      problemTitle: problem.title,
+      language,
+      code: liveCode,
+      lastVerdict,
+      lastError: lastErr,
+    });
+    return () => clearMentorContext();
+  }, [problem, language, codeByKey, executionResult, contestParam, battleParam, roomParam]);
 
   if (loading) {
     return (

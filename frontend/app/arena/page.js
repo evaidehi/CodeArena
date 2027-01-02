@@ -3,6 +3,7 @@
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { apiRequest, getToken } from "@/lib/auth";
+import { clearMentorContext, setMentorContext } from "@/lib/mentorContext";
 import { useCurrentUser } from "@/lib/useCurrentUser";
 
 const LANGUAGES = [
@@ -282,6 +283,24 @@ function ArenaContent() {
     window.addEventListener("keydown", handleShortcut);
     return () => window.removeEventListener("keydown", handleShortcut);
   }, []);
+
+  // Share current Arena code with AI Mentor.
+  useEffect(() => {
+    if (!isLoggedIn) {
+      clearMentorContext();
+      return () => clearMentorContext();
+    }
+    const lastErr = runError || runResult?.compileOutput || runResult?.stderr || "";
+    setMentorContext({
+      page: "arena",
+      problemTitle: title || "Arena Snippet",
+      language,
+      code,
+      lastVerdict: runResult?.verdict || "",
+      lastError: lastErr,
+    });
+    return () => clearMentorContext();
+  }, [isLoggedIn, title, language, code, runResult, runError]);
 
   async function handleCreateSnippet() {
     const token = getToken();

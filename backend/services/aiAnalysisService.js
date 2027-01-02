@@ -393,10 +393,83 @@ async function generateTestCases({ problem }) {
     return testCases;
 }
 
+async function mentorChat({ message, history = [], context = null }) {
+    const apiKey = process.env.GEMINI_API_KEY;
+    if (!apiKey) {
+        throw makeError("MISSING_KEY", "GEMINI_API_KEY is not set");
+    }
+
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`;
+    const contextLines = [];
+    if (context && (context.page === "workspace" || context.page === "arena")) {
+        contextLines.push(`Active page: ${context.page === "workspace" ? "Practice Workspace" : "Arena"}`);
+        if (context.problemTitle) contextLines.push(`Problem: ${context.problemTitle}`);
+        if (context.language) contextLines.push(`Language: ${LANGUAGE_NAMES[context.language] || context.language}`);
+        if (context.lastVerdict) contextLines.push(`Last verdict: ${context.lastVerdict}`);
+        if (context.lastError) contextLines.push(`Last error/output:\n${String(context.lastError).slice(0, 1500)}`);
+        if (context.code) contextLines.push(`User code:\n\`\`\`${context.language || ""}\n${String(context.code).slice(0, 8000)}\n\`\`\``);
+    } else {
+        contextLines.push("Active page: General CodeArena page (no editor code attached).");
+    }
+
+    const historyText = (Array.isArray(history) ? history : [])
+        .slice(-10)
+        .map((m) => `${m.role === "assistant" ? "Mentor" : "Student"}: ${String(m.content || "").slice(0, 1500)}`)
+        .join("\n\n");
+
+    const prompt = `You are AI Mentor on CodeArena, a competitive programming platform.
+Be concise, clear, and encouraging.
+- When giving hints, guide step by step without dumping the entire final solution unless the student explicitly asks for an example snippet.
+- When showing code, always use triple-backtick markdown code blocks with the language name (e.g. \`\`\`python).
+- Never claim access to hidden test cases or reference solutions.
+
+${contextLines.join("\n")}
+
+${historyText ? `Recent conversation:\n${historyText}\n\n` : ""}Student: ${message}
+Mentor:`;
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 30000);
+
+    let response;
+    try {
+        response = await fetch(url, {
+            method: "POST",
+            headers: {
+                "Content-Type": "application/json",
+                "x-goog-api-key": apiKey
+            },
+            signal: controller.signal,
+            body: JSON.stringify({
+                contents: [{ parts: [{ text: prompt }] }],
+                generationConfig: { temperature: 0.35 }
+            })
+        });
+    } catch (error) {
+        throw makeError("UPSTREAM", error.name === "AbortError" ? "Gemini request timed out" : "Gemini request failed");
+    } finally {
+        clearTimeout(timer);
+    }
+
+    if (!response.ok) {
+        const body = await response.text().catch(() => "");
+        throw makeError("UPSTREAM", `Gemini returned ${response.status}: ${body.slice(0, 200)}`);
+    }
+
+    const payload = await response.json();
+    const reply = payload?.candidates?.[0]?.content?.parts?.[0]?.text;
+    if (!reply || typeof reply !== "string") {
+        throw makeError("UPSTREAM", "Gemini returned an unreadable answer");
+    }
+
+    return reply.trim();
+}
+
 module.exports = {
     analyzeCode,
     getStepByStepHint,
     explainUserCode,
     debugUserCode,
-    generateTestCases
+    generateTestCases,
+    mentorChat
 };

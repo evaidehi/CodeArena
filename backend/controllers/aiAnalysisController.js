@@ -5,7 +5,8 @@ const {
     getStepByStepHint,
     explainUserCode,
     debugUserCode,
-    generateTestCases
+    generateTestCases,
+    mentorChat
 } = require("../services/aiAnalysisService");
 
 const ALLOWED_LANGUAGES = ["javascript", "python", "cpp", "java"];
@@ -211,10 +212,50 @@ async function testCases(req, res) {
     }
 }
 
+// POST /api/ai/mentor/chat
+async function mentorChatHandler(req, res) {
+    const blockedMsg = await checkAiBlockedForUser(req.user.id, req.body);
+    if (blockedMsg) return res.status(403).json({ error: blockedMsg });
+
+    const message = typeof req.body?.message === "string" ? req.body.message.trim() : "";
+    if (!message || message.length > 2000) {
+        return res.status(400).json({ error: "Message must be between 1 and 2000 characters." });
+    }
+
+    const rawHistory = Array.isArray(req.body?.history) ? req.body.history.slice(-10) : [];
+    const history = rawHistory
+        .filter((m) => m && typeof m.content === "string" && m.content.trim())
+        .map((m) => ({
+            role: m.role === "assistant" ? "assistant" : "user",
+            content: m.content.trim().slice(0, 1500)
+        }));
+
+    const rawCtx = req.body?.context;
+    let context = null;
+    if (rawCtx && (rawCtx.page === "workspace" || rawCtx.page === "arena")) {
+        context = {
+            page: rawCtx.page,
+            problemTitle: typeof rawCtx.problemTitle === "string" ? rawCtx.problemTitle.slice(0, 150) : "",
+            language: ALLOWED_LANGUAGES.includes(rawCtx.language) ? rawCtx.language : "",
+            code: typeof rawCtx.code === "string" ? rawCtx.code.slice(0, MAX_CODE_LENGTH) : "",
+            lastVerdict: typeof rawCtx.lastVerdict === "string" ? rawCtx.lastVerdict.slice(0, 80) : "",
+            lastError: typeof rawCtx.lastError === "string" ? rawCtx.lastError.slice(0, 2000) : ""
+        };
+    }
+
+    try {
+        const reply = await mentorChat({ message, history, context });
+        return res.status(200).json({ reply });
+    } catch (error) {
+        return handleAiError(res, error, "AI Mentor is unavailable right now.");
+    }
+}
+
 module.exports = {
     analyze,
     hint,
     explain,
     debug,
-    testCases
+    testCases,
+    mentorChatHandler
 };
