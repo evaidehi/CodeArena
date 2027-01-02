@@ -23,6 +23,7 @@ function getInitials(user) {
 const navLinks = [
   { label: "Home", href: "/" },
   { label: "Practice", href: "/practice" },
+  { label: "Arena", href: "/arena" },
   { label: "Battle", href: "/battle" },
   { label: "Contests", href: "/contests" },
   { label: "Quests", href: "/quests" },

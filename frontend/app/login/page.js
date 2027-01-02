@@ -114,7 +114,6 @@ export default function LoginPage() {
   const [rememberMe, setRememberMe] = useState(true);
   const [errors, setErrors] = useState({});
   const [formError, setFormError] = useState("");
-  const [forgotNotice, setForgotNotice] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
   const isLoggedIn = useSyncExternalStore(
@@ -148,7 +147,6 @@ export default function LoginPage() {
   async function handleSubmit(event) {
     event.preventDefault();
     setFormError("");
-    setForgotNotice(false);
 
     const validationErrors = validateForm();
     setErrors(validationErrors);
@@ -393,23 +391,13 @@ export default function LoginPage() {
                     <span>Remember me</span>
                   </label>
 
-                  <button
-                    type="button"
-                    onClick={() => setForgotNotice((prev) => !prev)}
+                  <Link
+                    href="/forgot-password"
                     className="font-semibold text-primary transition-colors hover:text-[#FF9F56]"
                   >
                     Forgot Password?
-                  </button>
+                  </Link>
                 </div>
-
-                {forgotNotice && (
-                  <p
-                    role="status"
-                    className="rounded-xl border border-secondary/35 bg-secondary/10 px-3.5 py-2.5 text-xs text-text-muted"
-                  >
-                    Password reset is not available yet.
-                  </p>
-                )}
 
                 {formError && (
                   <p

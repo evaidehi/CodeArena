@@ -535,4 +535,51 @@ async function runRawProgramOnTests({ code, language, tests }) {
     };
 }
 
-module.exports = { runJudge, runSample, runRawProgramOnTests };
+async function runArena({ code, language, stdin = "" }) {
+    const languageIds = await resolveLanguageIds();
+    const languageId = languageIds[language];
+    if (!languageId) {
+        throw makeError("JUDGE_ERROR", `Judge0 does not support ${language} right now.`);
+    }
+
+    const batch = await submitAndPollBatch([
+        {
+            source_code: code,
+            language_id: languageId,
+            stdin: String(stdin || ""),
+            cpu_time_limit: 2,
+            cpu_extra_time: 0.5,
+            wall_time_limit: 5,
+            memory_limit: 128000,
+            max_file_size: 1024,
+            enable_network: false
+        }
+    ]);
+
+    const res = batch[0] || {};
+    const statusId = Number(res.status && res.status.id);
+    const errVerdict = verdictFromStatusId(statusId);
+    const MAX_OUT = 10000;
+    const clip = (val) => {
+        if (val === null || val === undefined) return "";
+        const str = String(val).replace(/\r\n/g, "\n");
+        return str.length > MAX_OUT ? `${str.slice(0, MAX_OUT)}\n...[output truncated]` : str;
+    };
+
+    const stdout = clip(res.stdout);
+    const stderr = clip(res.stderr);
+    const compileOutput = clip(res.compile_output);
+    const message = clip(res.message);
+
+    return {
+        verdict: errVerdict || "Finished",
+        statusDescription: res.status?.description || (errVerdict || "Accepted"),
+        stdout,
+        stderr: stderr || (!compileOutput && errVerdict ? message : ""),
+        compileOutput,
+        time: res.time !== null && res.time !== undefined ? Number(res.time) : null,
+        memory: res.memory !== null && res.memory !== undefined ? Number(res.memory) : null
+    };
+}
+
+module.exports = { runJudge, runSample, runRawProgramOnTests, runArena };

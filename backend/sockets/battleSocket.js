@@ -181,10 +181,15 @@ function initBattleSocket(httpServer) {
         try {
             const payload = verifyToken(token);
             const userRes = await pool.query(
-                "SELECT id, username FROM users WHERE id = $1 LIMIT 1",
+                "SELECT id, username, token_version FROM users WHERE id = $1 LIMIT 1",
                 [payload.userId]
             );
             if (userRes.rows.length === 0) {
+                return next(new Error("Invalid or expired session."));
+            }
+            const dbVersion = Number(userRes.rows[0].token_version) || 0;
+            const tokVersion = Number(payload.tokenVersion) || 0;
+            if (dbVersion !== tokVersion) {
                 return next(new Error("Invalid or expired session."));
             }
             socket.user = { id: userRes.rows[0].id, username: userRes.rows[0].username };

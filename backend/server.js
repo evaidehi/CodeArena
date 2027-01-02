@@ -14,6 +14,7 @@ const battleRoutes = require("./routes/battleRoutes");
 const questRoutes = require("./routes/questRoutes");
 const questionSubmissionRoutes = require("./routes/questionSubmissionRoutes");
 const adminRoutes = require("./routes/adminRoutes");
+const arenaRoutes = require("./routes/arenaRoutes");
 const { initBattleSocket } = require("./sockets/battleSocket");
 
 const ALLOWED_ORIGINS = (process.env.FRONTEND_URL || "http://localhost:3000")
@@ -57,6 +58,7 @@ app.use("/api/battles", battleRoutes);
 app.use("/api/quests", questRoutes);
 app.use("/api/question-submissions", questionSubmissionRoutes);
 app.use("/api/admin", adminRoutes);
+app.use("/api/arena", arenaRoutes);
 
 const server = http.createServer(app);
 initBattleSocket(server);

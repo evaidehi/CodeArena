@@ -1,6 +1,8 @@
+const crypto = require("crypto");
 const bcrypt = require("bcryptjs");
 const pool = require("../config/db");
 const { signToken, publicUser } = require("../services/authService");
+const { sendPasswordResetEmail } = require("../services/emailService");
 const { getUserStats, getUserSubmissions } = require("../services/submissionService");
 const { getRoomState } = require("../services/battleService");
 const { flushAndSaveCoopDoc } = require("../services/coopService");
@@ -60,7 +62,7 @@ async function register(req, res) {
         const inserted = await pool.query(
             `INSERT INTO users (username, full_name, email, password)
              VALUES ($1, $2, $3, $4)
-             RETURNING id, username, full_name, email, bio, avatar_url, preferred_language, role, xp, level, created_at`,
+             RETURNING id, username, full_name, email, bio, avatar_url, preferred_language, role, xp, level, token_version, created_at`,
             [cleanUsername, cleanFullName || null, cleanEmail, passwordHash]
         );
 
@@ -94,9 +96,9 @@ async function login(req, res) {
     try {
         const result = await pool.query(
             isEmailLookup
-                ? `SELECT id, username, full_name, email, password, bio, avatar_url, preferred_language, role, xp, level, created_at
+                ? `SELECT id, username, full_name, email, password, bio, avatar_url, preferred_language, role, xp, level, token_version, created_at
                    FROM users WHERE LOWER(email) = LOWER($1) LIMIT 1`
-                : `SELECT id, username, full_name, email, password, bio, avatar_url, preferred_language, role, xp, level, created_at
+                : `SELECT id, username, full_name, email, password, bio, avatar_url, preferred_language, role, xp, level, token_version, created_at
                    FROM users WHERE LOWER(username) = LOWER($1) LIMIT 1`,
             [cleanIdentifier]
         );
@@ -512,4 +514,109 @@ async function deleteAccount(req, res) {
     return res.status(200).json({ deleted: true });
 }
 
-module.exports = { register, login, me, updateProfile, uploadAvatar, updateLanguage, changePassword, deleteAccount, leaderboard };
+const FORGOT_GENERIC_MSG = "If an account with that email exists, a password reset link has been sent.";
+
+async function forgotPassword(req, res) {
+    const email = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : "";
+    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        return res.status(400).json({ error: "Please enter a valid email address." });
+    }
+
+    try {
+        const userRes = await pool.query(
+            "SELECT id, username, email FROM users WHERE LOWER(email) = LOWER($1) LIMIT 1",
+            [email]
+        );
+
+        if (userRes.rows.length === 0) {
+            return res.status(200).json({ message: FORGOT_GENERIC_MSG });
+        }
+
+        const user = userRes.rows[0];
+        const rawToken = crypto.randomBytes(32).toString("hex");
+        const tokenHash = crypto.createHash("sha256").update(rawToken).digest("hex");
+
+        await pool.query(
+            "DELETE FROM password_reset_tokens WHERE user_id = $1 AND used_at IS NULL",
+            [user.id]
+        );
+        await pool.query(
+            `INSERT INTO password_reset_tokens (user_id, token_hash, expires_at)
+             VALUES ($1, $2, NOW() + INTERVAL '15 minutes')`,
+            [user.id, tokenHash]
+        );
+
+        try {
+            await sendPasswordResetEmail({ to: user.email, username: user.username, token: rawToken });
+        } catch (mailErr) {
+            console.error(
+                "Password reset email error:",
+                mailErr.code || "MAIL_ERR",
+                mailErr.responseCode || "",
+                mailErr.message
+            );
+        }
+
+        return res.status(200).json({ message: FORGOT_GENERIC_MSG });
+    } catch (error) {
+        console.error("Forgot password error:", error.message);
+        return res.status(500).json({ error: "Could not process password reset request." });
+    }
+}
+
+async function resetPassword(req, res) {
+    const token = typeof req.body?.token === "string" ? req.body.token.trim() : "";
+    const newPassword = typeof req.body?.newPassword === "string" ? req.body.newPassword : "";
+
+    if (!token || !/^[a-f0-9]{64}$/i.test(token)) {
+        return res.status(400).json({ error: "This password reset link is invalid or has expired." });
+    }
+    if (newPassword.length < 8 || newPassword.length > 128) {
+        return res.status(400).json({ error: "New password must be between 8 and 128 characters." });
+    }
+
+    const tokenHash = crypto.createHash("sha256").update(token).digest("hex");
+    const client = await pool.connect();
+    try {
+        await client.query("BEGIN");
+
+        const tokRes = await client.query(
+            `UPDATE password_reset_tokens
+             SET used_at = CURRENT_TIMESTAMP
+             WHERE token_hash = $1
+               AND used_at IS NULL
+               AND expires_at > NOW()
+             RETURNING id, user_id`,
+            [tokenHash]
+        );
+
+        if (tokRes.rows.length === 0) {
+            await client.query("ROLLBACK");
+            return res.status(400).json({ error: "This password reset link is invalid or has expired." });
+        }
+
+        const userId = tokRes.rows[0].user_id;
+        const passwordHash = await bcrypt.hash(newPassword, 10);
+
+        await client.query(
+            `UPDATE users
+             SET password = $1,
+                 token_version = COALESCE(token_version, 0) + 1,
+                 updated_at = CURRENT_TIMESTAMP
+             WHERE id = $2`,
+            [passwordHash, userId]
+        );
+
+        await client.query("COMMIT");
+        await disconnectUserSockets(userId);
+        return res.status(200).json({ message: "Your password has been reset. You can now log in." });
+    } catch (error) {
+        await client.query("ROLLBACK").catch(() => {});
+        console.error("Reset password error:", error.message);
+        return res.status(500).json({ error: "Could not reset password." });
+    } finally {
+        client.release();
+    }
+}
+
+module.exports = { register, login, me, updateProfile, uploadAvatar, updateLanguage, changePassword, deleteAccount, forgotPassword, resetPassword, leaderboard };

@@ -294,6 +294,7 @@ async function submit(req, res) {
             return res.status(503).json({ error: "The code checker (Judge0) is not running. Start Judge0 and try again." });
         }
         if (error.code === "JUDGE_ERROR") {
+            console.error("Battle judge error:", error.message);
             return res.status(502).json({ error: "The code checker could not run your code. Please try again." });
         }
         console.error("Battle submit error:", error.message);

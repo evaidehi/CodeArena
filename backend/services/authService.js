@@ -11,7 +11,11 @@ function getJwtSecret() {
 
 function signToken(user) {
     return jwt.sign(
-        { userId: user.id, username: user.username },
+        {
+            userId: user.id,
+            username: user.username,
+            tokenVersion: Number(user.token_version) || 0
+        },
         getJwtSecret(),
         { expiresIn: JWT_EXPIRES_IN }
     );
