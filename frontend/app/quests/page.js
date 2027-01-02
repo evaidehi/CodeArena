@@ -1,139 +1,9 @@
 "use client";
 
-import { useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
-
-// Static mock data for coding quests and milestones.
-// Replace with real backend/database data in a future step.
-const DAILY_QUESTS = [
-  {
-    id: "daily-medium-pair",
-    title: "Solve 2 Medium Problems",
-    description:
-      "Complete any two Medium-difficulty problems in Practice with accepted submissions.",
-    current: 2,
-    target: 2,
-    xp: 150,
-    href: "/practice",
-    actionLabel: "Open Practice",
-  },
-  {
-    id: "daily-challenge",
-    title: "Finish the Daily Challenge",
-    description:
-      "Submit an accepted solution to today's featured Weighted Grid Shortest Path problem.",
-    current: 1,
-    target: 1,
-    xp: 100,
-    href: "/workspace",
-    actionLabel: "Go to Workspace",
-  },
-  {
-    id: "daily-clean-ac",
-    title: "First-Try Accepted",
-    description:
-      "Pass all test cases on your very first submission without a wrong answer.",
-    current: 0,
-    target: 1,
-    xp: 75,
-    href: "/practice",
-    actionLabel: "Solve a Problem",
-  },
-  {
-    id: "daily-editorial",
-    title: "Review 1 Contest Solution",
-    description:
-      "Inspect a past contest problem and compare your time complexity with the optimal approach.",
-    current: 1,
-    target: 1,
-    xp: 50,
-    href: "/contests",
-    actionLabel: "Browse Contests",
-  },
-];
-
-const WEEKLY_QUESTS = [
-  {
-    id: "weekly-topics",
-    title: "Solve 10 Problems Across 3 Topics",
-    description:
-      "Build breadth by solving accepted problems from at least three different algorithm categories.",
-    current: 10,
-    target: 10,
-    xp: 400,
-    href: "/practice",
-    actionLabel: "Open Practice",
-  },
-  {
-    id: "weekly-battles",
-    title: "Win 3 Ranked Battles",
-    description:
-      "Outperform opponents in live 1v1 or squad coding duels inside the Battle Arena.",
-    current: 2,
-    target: 3,
-    xp: 350,
-    href: "/battle",
-    actionLabel: "Go to Battle",
-  },
-  {
-    id: "weekly-contest",
-    title: "Participate in 1 Contest",
-    description:
-      "Submit at least one solution during any live or rated CodeArena contest round.",
-    current: 1,
-    target: 1,
-    xp: 300,
-    href: "/contests",
-    actionLabel: "View Contests",
-  },
-  {
-    id: "weekly-streak",
-    title: "Maintain a 7-Day Streak",
-    description:
-      "Submit at least one accepted solution every day for seven consecutive days.",
-    current: 5,
-    target: 7,
-    xp: 500,
-    href: "/practice",
-    actionLabel: "Keep Streak",
-  },
-];
-
-const MILESTONE_REWARDS = [
-  {
-    id: "milestone-3",
-    title: "Consistent Coder",
-    requiredQuests: 3,
-    rewardLabel: "+200 XP · Focus Badge",
-    xp: 200,
-  },
-  {
-    id: "milestone-5",
-    title: "Problem Solver",
-    requiredQuests: 5,
-    rewardLabel: "+350 XP · Solver Profile Tag",
-    xp: 350,
-  },
-  {
-    id: "milestone-8",
-    title: "Arena Challenger",
-    requiredQuests: 8,
-    rewardLabel: "+600 XP · Streak Freeze Token",
-    xp: 600,
-  },
-  {
-    id: "milestone-12",
-    title: "Weekly Finisher",
-    requiredQuests: 12,
-    rewardLabel: "+1,000 XP · Gold Flair",
-    xp: 1000,
-  },
-];
-
-// Previous quests claimed before today (so milestone progress feels realistic)
-const PRIOR_CLAIMED_QUESTS = 4;
-const INITIAL_CLAIMED_QUEST_IDS = ["daily-editorial"];
-const INITIAL_EARNED_XP = 2450;
+import { apiRequest, getToken, updateStoredUser } from "@/lib/auth";
+import { useCurrentUser } from "@/lib/useCurrentUser";
 
 function CheckIcon({ className = "h-3.5 w-3.5" }) {
   return (
@@ -170,9 +40,10 @@ function LockIcon({ className = "h-3.5 w-3.5" }) {
   );
 }
 
-function QuestCard({ quest, isClaimed, onClaim, accent = "primary" }) {
-  const isCompleted = quest.current >= quest.target;
-  const percent = Math.min(100, Math.round((quest.current / quest.target) * 100));
+function QuestCard({ quest, onClaim, claimingId, isLoggedIn, accent = "primary" }) {
+  const isClaimed = quest.status === "Claimed";
+  const isCompleted = quest.status === "Completed" || quest.current >= quest.target;
+  const percent = Math.min(100, Math.round((quest.current / Math.max(1, quest.target)) * 100));
 
   const barColor = isCompleted
     ? "bg-success"
@@ -191,6 +62,15 @@ function QuestCard({ quest, isClaimed, onClaim, accent = "primary" }) {
     : isCompleted
       ? "Completed"
       : "In Progress";
+
+  const actionHref =
+    quest.code.startsWith("daily_community")
+      ? "/community"
+      : quest.code.includes("battle") || quest.code.includes("coop")
+        ? "/battle"
+        : quest.code === "daily_challenge"
+          ? "/practice"
+          : "/practice";
 
   return (
     <article
@@ -211,23 +91,24 @@ function QuestCard({ quest, isClaimed, onClaim, accent = "primary" }) {
             {statusText}
           </span>
           <span className="rounded-md border border-secondary/35 bg-secondary/10 px-2 py-0.5 text-[11px] font-semibold tabular-nums text-secondary">
-            +{quest.xp} XP
+            +{quest.xpReward} XP
           </span>
         </div>
 
         <h3 className="font-brand mt-3 text-base font-bold tracking-tight text-foreground sm:text-lg">
           {quest.title}
         </h3>
-        <p className="mt-1 text-xs leading-relaxed text-text-muted sm:text-[13px]">
+        <p className="mt-1.5 text-xs leading-relaxed text-text-muted sm:text-sm">
           {quest.description}
         </p>
+      </div>
 
-        {/* Progress Indicator */}
-        <div className="mt-4">
-          <div className="mb-1.5 flex items-center justify-between text-[11px]">
-            <span className="font-medium text-text-muted">Progress</span>
+      <div className="space-y-3 border-t border-border/80 pt-3">
+        <div>
+          <div className="mb-1.5 flex items-center justify-between text-xs">
+            <span className="text-text-muted">Progress</span>
             <span className="font-semibold tabular-nums text-foreground">
-              {quest.current} / {quest.target} ({percent}%)
+              {quest.current} / {quest.target}
             </span>
           </div>
           <div className="h-2 w-full overflow-hidden rounded-full bg-background">
@@ -237,33 +118,31 @@ function QuestCard({ quest, isClaimed, onClaim, accent = "primary" }) {
             />
           </div>
         </div>
-      </div>
 
-      {/* Action Footer */}
-      <div className="border-t border-border/70 pt-3">
         {isClaimed ? (
           <button
             type="button"
             disabled
-            className="inline-flex h-9 w-full cursor-not-allowed items-center justify-center gap-1.5 rounded-xl border border-border bg-surface-secondary text-xs font-semibold text-text-muted"
+            className="inline-flex h-10 w-full items-center justify-center gap-1.5 rounded-xl border border-border bg-surface-secondary px-4 text-xs font-semibold text-text-muted"
           >
             <CheckIcon className="h-3.5 w-3.5 text-success" />
             Reward Claimed
           </button>
-        ) : isCompleted ? (
+        ) : isCompleted && isLoggedIn ? (
           <button
             type="button"
-            onClick={() => onClaim(quest)}
-            className="inline-flex h-9 w-full items-center justify-center rounded-xl bg-primary text-xs font-bold text-background transition-colors duration-150 hover:bg-[#FF9F56]"
+            disabled={claimingId === quest.id}
+            onClick={() => onClaim(quest.id)}
+            className="inline-flex h-10 w-full items-center justify-center rounded-xl bg-primary px-4 text-xs font-bold text-background transition-colors duration-150 hover:bg-[#FF9F56] disabled:opacity-60 sm:text-sm"
           >
-            Claim Reward (+{quest.xp} XP)
+            {claimingId === quest.id ? "Claiming..." : "Claim Reward"}
           </button>
         ) : (
           <Link
-            href={quest.href}
-            className="inline-flex h-9 w-full items-center justify-center rounded-xl border border-border bg-surface-secondary text-xs font-semibold text-foreground transition-colors duration-150 hover:border-primary hover:text-primary"
+            href={isLoggedIn ? actionHref : "/login"}
+            className="inline-flex h-10 w-full items-center justify-center rounded-xl border border-border bg-surface-secondary px-4 text-xs font-semibold text-foreground transition-colors duration-150 hover:border-primary hover:text-primary sm:text-sm"
           >
-            {quest.actionLabel} →
+            {isLoggedIn ? "Go to Arena" : "Log in to track"}
           </Link>
         )}
       </div>
@@ -271,334 +150,399 @@ function QuestCard({ quest, isClaimed, onClaim, accent = "primary" }) {
   );
 }
 
+function formatResetCountdown(resetsAtIso) {
+  if (!resetsAtIso) return "--:--:--";
+  const diffSec = Math.max(0, Math.floor((new Date(resetsAtIso).getTime() - Date.now()) / 1000));
+  const h = String(Math.floor(diffSec / 3600)).padStart(2, "0");
+  const m = String(Math.floor((diffSec % 3600) / 60)).padStart(2, "0");
+  const s = String(diffSec % 60).padStart(2, "0");
+  return `${h}:${m}:${s}`;
+}
+
 export default function QuestsPage() {
-  const [claimedQuestIds, setClaimedQuestIds] = useState(
-    INITIAL_CLAIMED_QUEST_IDS
-  );
-  const [claimedMilestoneIds, setClaimedMilestoneIds] = useState([]);
-  const [totalXp, setTotalXp] = useState(INITIAL_EARNED_XP);
-  const [lastClaimMessage, setLastClaimMessage] = useState("");
+  const { isLoggedIn, user } = useCurrentUser();
+  const [dailyQuests, setDailyQuests] = useState([]);
+  const [weeklyQuests, setWeeklyQuests] = useState([]);
+  const [milestones, setMilestones] = useState([]);
+  const [dailyChallenge, setDailyChallenge] = useState(null);
+  const [dailyBonus, setDailyBonus] = useState({ xp: 25, eligible: false, claimed: false });
+  const [resetsAt, setResetsAt] = useState(null);
+  const [tick, setTick] = useState(0);
+  const [loading, setLoading] = useState(true);
+  const [claimingId, setClaimingId] = useState(null);
+  const [claimingBonus, setClaimingBonus] = useState(false);
+  const [feedback, setFeedback] = useState("");
+  const [error, setError] = useState("");
 
-  const allQuests = [...DAILY_QUESTS, ...WEEKLY_QUESTS];
+  useEffect(() => {
+    if (!resetsAt) return;
+    const t = setInterval(() => setTick((x) => x + 1), 1000);
+    return () => clearInterval(t);
+  }, [resetsAt]);
+
+  const loadQuests = useCallback(async () => {
+    setLoading(true);
+    setError("");
+    try {
+      const token = getToken();
+      const [qData, dcData] = await Promise.all([
+        apiRequest("/api/quests", { token: token || undefined }),
+        apiRequest("/api/quests/daily-challenge", { token: token || undefined }),
+      ]);
+      setDailyQuests(Array.isArray(qData.daily) ? qData.daily : []);
+      setWeeklyQuests(Array.isArray(qData.weekly) ? qData.weekly : []);
+      setMilestones(Array.isArray(qData.milestones) ? qData.milestones : []);
+      setDailyBonus(qData.dailyBonus || { xp: 25, eligible: false, claimed: false });
+      setResetsAt(qData.resetsAt || dcData.challenge?.resetsAt || null);
+      setDailyChallenge(dcData.challenge || null);
+    } catch (err) {
+      setError(err.message || "Could not load quests.");
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  async function handleClaimDailyBonus() {
+    const token = getToken();
+    if (!token) return;
+    setClaimingBonus(true);
+    setFeedback("");
+    setError("");
+    try {
+      const res = await apiRequest("/api/quests/daily-bonus", {
+        method: "POST",
+        token,
+      });
+      setFeedback(`Claimed +${res.xpAwarded} XP Daily All-3 Bonus!`);
+      const me = await apiRequest("/api/auth/me", { token }).catch(() => null);
+      if (me?.user) {
+        updateStoredUser(me.user);
+      }
+      await loadQuests();
+    } catch (err) {
+      setError(err.message || "Could not claim daily bonus.");
+    } finally {
+      setClaimingBonus(false);
+    }
+  }
+
+  useEffect(() => {
+    loadQuests();
+  }, [loadQuests, isLoggedIn]);
+
+  async function handleClaim(questId) {
+    const token = getToken();
+    if (!token) return;
+    setClaimingId(questId);
+    setFeedback("");
+    setError("");
+    try {
+      const res = await apiRequest(`/api/quests/${questId}/claim`, {
+        method: "POST",
+        token,
+      });
+      setFeedback(`Claimed +${res.xpAwarded} XP!`);
+      const me = await apiRequest("/api/auth/me", { token }).catch(() => null);
+      if (me?.user) {
+        updateStoredUser(me.user);
+      }
+      await loadQuests();
+    } catch (err) {
+      setError(err.message || "Could not claim reward.");
+    } finally {
+      setClaimingId(null);
+    }
+  }
+
+  // eslint-disable-next-line no-unused-vars
+  const _tick = tick;
+  const allQuests = [...dailyQuests, ...weeklyQuests];
   const completedCount = allQuests.filter((q) => q.current >= q.target).length;
-  const overallPercent = Math.round((completedCount / allQuests.length) * 100);
-
-  // Total quests claimed counts toward Milestone Rewards
-  const totalClaimedQuests = PRIOR_CLAIMED_QUESTS + claimedQuestIds.length;
-
-  const xpEarnedFromPage =
-    allQuests
-      .filter((q) => claimedQuestIds.includes(q.id))
-      .reduce((sum, q) => sum + q.xp, 0) +
-    MILESTONE_REWARDS.filter((m) => claimedMilestoneIds.includes(m.id)).reduce(
-      (sum, m) => sum + m.xp,
-      0
-    );
-
-  const readyQuestsCount = allQuests.filter(
-    (q) => q.current >= q.target && !claimedQuestIds.includes(q.id)
+  const claimedCount = allQuests.filter((q) => q.status === "Claimed").length;
+  const readyToClaim = [...allQuests, ...milestones].filter(
+    (q) => q.status === "Completed"
   ).length;
-
-  const readyMilestonesCount = MILESTONE_REWARDS.filter(
-    (m) =>
-      totalClaimedQuests >= m.requiredQuests &&
-      !claimedMilestoneIds.includes(m.id)
-  ).length;
-
-  const totalReadyCount = readyQuestsCount + readyMilestonesCount;
-
-  function handleClaimQuest(quest) {
-    // Prevent claiming the same quest reward more than once
-    if (claimedQuestIds.includes(quest.id)) return;
-    if (quest.current < quest.target) return;
-
-    setClaimedQuestIds((prev) => [...prev, quest.id]);
-    setTotalXp((prev) => prev + quest.xp);
-    setLastClaimMessage(`Claimed +${quest.xp} XP from "${quest.title}".`);
-  }
-
-  function handleClaimMilestone(milestone) {
-    // Prevent claiming the same milestone reward more than once
-    if (claimedMilestoneIds.includes(milestone.id)) return;
-    if (totalClaimedQuests < milestone.requiredQuests) return;
-
-    setClaimedMilestoneIds((prev) => [...prev, milestone.id]);
-    setTotalXp((prev) => prev + milestone.xp);
-    setLastClaimMessage(
-      `Claimed milestone "${milestone.title}" (+${milestone.xp} XP).`
-    );
-  }
 
   return (
-    <main className="mx-auto flex w-full max-w-7xl flex-1 flex-col gap-6 px-4 py-5 sm:px-6 sm:py-6">
-      {/* A. Header */}
-      <header className="rounded-2xl border border-[#8B7CF6]/55 bg-gradient-to-br from-surface-secondary to-surface p-5 sm:p-6">
+    <main className="mx-auto flex w-full max-w-7xl flex-1 flex-col gap-6 px-4 py-5 sm:gap-7 sm:px-6 sm:py-6">
+      {/* Header */}
+      <header className="rounded-2xl border-2 border-[#8B7CF6]/70 bg-surface-secondary p-5 sm:p-6">
         <div className="flex flex-col gap-5 lg:flex-row lg:items-center lg:justify-between">
-          <div className="min-w-0 flex-1">
-            <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-primary">
-              Coding Goals
-            </p>
-            <h1 className="font-brand mt-1 text-2xl font-bold tracking-tight text-foreground sm:text-3xl">
+          <div className="max-w-2xl">
+            <h1 className="font-brand text-2xl font-bold tracking-tight text-foreground sm:text-3xl">
               Quests
             </h1>
-            <p className="mt-1 max-w-2xl text-sm text-text-muted">
-              Complete daily and weekly coding goals to earn XP, build
-              consistency, and unlock milestone rewards that help you qualify
-              for higher-tier contests.
+            <p className="mt-1.5 text-sm text-text-muted">
+              Complete daily and weekly coding goals from real Practice, Battle, and
+              Daily Challenge submissions, then claim XP rewards.
             </p>
-
-            {lastClaimMessage && (
-              <p
-                role="status"
-                className="mt-3 inline-flex items-center gap-1.5 rounded-lg border border-success/40 bg-success/15 px-3 py-1.5 text-xs font-medium text-success"
-              >
-                <CheckIcon className="h-3.5 w-3.5" />
-                {lastClaimMessage}
-              </p>
-            )}
           </div>
 
-          {/* Summary Progress Panel */}
-          <div className="grid w-full grid-cols-2 gap-3 sm:grid-cols-3 lg:w-auto lg:min-w-[380px]">
-            <div className="rounded-xl border border-border bg-surface p-3.5">
-              <p className="text-[11px] text-text-muted">Quest Progress</p>
-              <p className="font-brand mt-1 text-xl font-bold tabular-nums text-foreground">
-                {completedCount} / {allQuests.length}
-              </p>
-              <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-background">
-                <div
-                  className="h-full rounded-full bg-success"
-                  style={{ width: `${overallPercent}%` }}
-                />
-              </div>
-            </div>
-
-            <div className="rounded-xl border border-border bg-surface p-3.5">
-              <p className="text-[11px] text-text-muted">Total XP</p>
-              <p className="font-brand mt-1 text-xl font-bold tabular-nums text-secondary">
-                {totalXp.toLocaleString()}
-              </p>
-              <p className="mt-1 text-[11px] tabular-nums text-text-muted">
-                +{xpEarnedFromPage} claimed
+          <div className="grid grid-cols-3 gap-2.5 sm:gap-3 lg:min-w-[360px]">
+            <div className="rounded-xl border border-border bg-surface px-3.5 py-2.5">
+              <p className="text-[11px] text-text-muted">Your XP</p>
+              <p className="font-brand mt-0.5 text-lg font-bold tabular-nums text-secondary sm:text-xl">
+                {(Number(user?.xp) || 0).toLocaleString()}
               </p>
             </div>
-
-            <div className="col-span-2 rounded-xl border border-border bg-surface p-3.5 sm:col-span-1">
-              <p className="text-[11px] text-text-muted">Ready to Claim</p>
-              <p
-                className={`font-brand mt-1 text-xl font-bold tabular-nums ${
-                  totalReadyCount > 0 ? "text-primary" : "text-text-muted"
-                }`}
-              >
-                {totalReadyCount}
+            <div className="rounded-xl border border-border bg-surface px-3.5 py-2.5">
+              <p className="text-[11px] text-text-muted">Completed</p>
+              <p className="font-brand mt-0.5 text-lg font-bold tabular-nums text-success sm:text-xl">
+                {completedCount}/{allQuests.length}
               </p>
-              <p className="mt-1 text-[11px] text-text-muted">
-                {totalReadyCount === 1 ? "reward" : "rewards"} waiting
+            </div>
+            <div className="rounded-xl border border-border bg-surface px-3.5 py-2.5">
+              <p className="text-[11px] text-text-muted">Ready</p>
+              <p className="font-brand mt-0.5 text-lg font-bold tabular-nums text-primary sm:text-xl">
+                {readyToClaim}
               </p>
             </div>
           </div>
         </div>
       </header>
 
-      {/* B. Daily Quests */}
-      <section aria-label="Daily quests" className="space-y-3.5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
+      {feedback && (
+        <div className="rounded-xl border border-success/45 bg-success/15 px-4 py-2.5 text-xs font-semibold text-success">
+          {feedback}
+        </div>
+      )}
+      {error && (
+        <div className="rounded-xl border border-[#FB7185]/45 bg-[#FB7185]/15 px-4 py-2.5 text-xs font-semibold text-[#FB7185]">
+          {error}
+        </div>
+      )}
+
+      {/* Today's Daily Challenge */}
+      {dailyChallenge && (
+        <section
+          aria-label="Daily challenge"
+          className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-primary/50 bg-surface p-5"
+        >
           <div>
-            <h2 className="font-brand text-lg font-bold text-[#B4A9FA] sm:text-xl">
-              Daily Quests
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <span className="rounded-md border border-primary/40 bg-primary/15 px-2 py-0.5 font-bold text-primary">
+                Daily Challenge · {dailyChallenge.challengeDate}
+              </span>
+              <span className="rounded-md border border-secondary/40 bg-secondary/15 px-2 py-0.5 font-semibold text-secondary">
+                +40 XP via Daily Quest
+              </span>
+              {dailyChallenge.solvedToday && (
+                <span className="rounded-md border border-success/40 bg-success/15 px-2 py-0.5 font-semibold text-success">
+                  Solved Today ✓
+                </span>
+              )}
+            </div>
+            <h2 className="font-brand mt-2 text-lg font-bold text-foreground">
+              {dailyChallenge.problem.title}
             </h2>
-            <p className="text-xs text-text-muted">
-              Short daily goals to keep your coding streak sharp.
+            <p className="mt-0.5 text-xs text-text-muted">
+              {dailyChallenge.problem.difficulty} · {dailyChallenge.problem.topic} · Resets at midnight IST
             </p>
           </div>
-          <span className="rounded-lg border border-border bg-surface px-3 py-1 font-mono text-xs text-text-muted">
-            Resets in{" "}
-            <strong className="font-semibold text-foreground">08h 42m</strong>
-          </span>
-        </div>
+          <Link
+            href={`/workspace?problem=${encodeURIComponent(dailyChallenge.problem.slug)}`}
+            className="inline-flex h-10 items-center justify-center rounded-xl bg-primary px-5 text-xs font-bold text-background hover:bg-[#FF9F56]"
+          >
+            {dailyChallenge.solvedToday ? "Review Problem →" : "Solve Daily Challenge →"}
+          </Link>
+        </section>
+      )}
 
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          {DAILY_QUESTS.map((quest) => (
-            <QuestCard
-              key={quest.id}
-              quest={quest}
-              isClaimed={claimedQuestIds.includes(quest.id)}
-              onClaim={handleClaimQuest}
-              accent="primary"
-            />
-          ))}
-        </div>
-      </section>
-
-      {/* C. Weekly Quests */}
-      <section aria-label="Weekly quests" className="space-y-3.5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h2 className="font-brand text-lg font-bold text-[#B4A9FA] sm:text-xl">
-              Weekly Quests
-            </h2>
-            <p className="text-xs text-text-muted">
-              Larger weekly objectives with higher XP payouts.
-            </p>
-          </div>
-          <span className="rounded-lg border border-border bg-surface px-3 py-1 font-mono text-xs text-text-muted">
-            Resets in{" "}
-            <strong className="font-semibold text-foreground">3d 14h</strong>
-          </span>
-        </div>
-
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:gap-5">
-          {WEEKLY_QUESTS.map((quest) => (
-            <QuestCard
-              key={quest.id}
-              quest={quest}
-              isClaimed={claimedQuestIds.includes(quest.id)}
-              onClaim={handleClaimQuest}
-              accent="secondary"
-            />
-          ))}
-        </div>
-      </section>
-
-      {/* D. Milestone Rewards */}
-      <section aria-label="Milestone rewards" className="space-y-3.5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h2 className="font-brand text-lg font-bold text-[#B4A9FA] sm:text-xl">
-              Milestone Rewards
-            </h2>
-            <p className="text-xs text-text-muted">
-              Claim completed quests above to unlock bonus milestone rewards.
-            </p>
-          </div>
-          <span className="rounded-lg border border-border bg-surface px-3 py-1 text-xs text-text-muted">
-            Claimed this cycle:{" "}
-            <strong className="font-semibold tabular-nums text-foreground">
-              {totalClaimedQuests} quests
-            </strong>
-          </span>
-        </div>
-
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          {MILESTONE_REWARDS.map((milestone) => {
-            const isUnlocked = totalClaimedQuests >= milestone.requiredQuests;
-            const isClaimed = claimedMilestoneIds.includes(milestone.id);
-            const progress = Math.min(
-              100,
-              Math.round((totalClaimedQuests / milestone.requiredQuests) * 100)
-            );
-            const remaining = Math.max(
-              0,
-              milestone.requiredQuests - totalClaimedQuests
-            );
-
-            return (
-              <article
-                key={milestone.id}
-                className={`flex flex-col justify-between gap-4 rounded-2xl border border-b-4 bg-surface p-5 transition-colors duration-150 ${
-                  isClaimed
-                    ? "border-border border-b-border/80 opacity-85"
-                    : isUnlocked
-                      ? "border-secondary/45 border-b-secondary"
-                      : "border-border border-b-[#4B3F87]"
-                }`}
-              >
-                <div>
-                  <div className="flex items-center justify-between gap-2">
-                    <span
-                      className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-semibold ${
-                        isClaimed
-                          ? "border-border bg-surface-secondary text-text-muted"
-                          : isUnlocked
-                            ? "border-success/40 bg-success/15 text-success"
-                            : "border-border bg-background/70 text-text-muted"
-                      }`}
-                    >
-                      {isClaimed ? (
-                        <>
-                          <CheckIcon className="h-3 w-3" />
-                          Claimed
-                        </>
-                      ) : isUnlocked ? (
-                        "Unlocked"
-                      ) : (
-                        <>
-                          <LockIcon className="h-3 w-3" />
-                          Locked
-                        </>
-                      )}
+      {loading ? (
+        <p className="text-sm text-text-muted">Loading quests...</p>
+      ) : (
+        <>
+          {/* Daily Quests */}
+          <section aria-label="Daily quests" className="space-y-4">
+            <div className="flex flex-wrap items-end justify-between gap-2">
+              <div>
+                <h2 className="font-brand text-lg font-bold text-[#B4A9FA] sm:text-xl">
+                  Daily Quests
+                </h2>
+                <p className="text-xs text-text-muted sm:text-sm">
+                  3 daily challenges (20 / 40 / 30 XP) · Resets in{" "}
+                  <strong className="font-mono text-primary">
+                    {formatResetCountdown(resetsAt)}
+                  </strong>{" "}
+                  (midnight IST)
+                </p>
+              </div>
+              <div className="flex items-center gap-3">
+                <span className="text-xs font-semibold text-text-muted">
+                  {dailyQuests.filter((q) => q.status === "Claimed").length}/{dailyQuests.length} claimed
+                </span>
+                {isLoggedIn && (
+                  dailyBonus.claimed ? (
+                    <span className="rounded-lg border border-success/40 bg-success/15 px-3 py-1.5 text-xs font-semibold text-success">
+                      All-3 Bonus (+{dailyBonus.xp} XP) Claimed ✓
                     </span>
-
-                    <span className="text-[11px] font-semibold tabular-nums text-text-muted">
-                      {milestone.requiredQuests} quests
-                    </span>
-                  </div>
-
-                  <h3 className="font-brand mt-3 text-base font-bold text-foreground">
-                    {milestone.title}
-                  </h3>
-                  <p className="mt-1 text-xs font-medium text-secondary">
-                    {milestone.rewardLabel}
-                  </p>
-
-                  <div className="mt-3.5">
-                    <div className="mb-1 flex items-center justify-between text-[11px] text-text-muted">
-                      <span>Requirement</span>
-                      <span className="tabular-nums text-foreground">
-                        {Math.min(totalClaimedQuests, milestone.requiredQuests)} /{" "}
-                        {milestone.requiredQuests}
-                      </span>
-                    </div>
-                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-background">
-                      <div
-                        className={`h-full rounded-full transition-all duration-300 ${
-                          isUnlocked ? "bg-secondary" : "bg-[#8B7CF6]"
-                        }`}
-                        style={{ width: `${progress}%` }}
-                      />
-                    </div>
-                  </div>
-                </div>
-
-                <div className="border-t border-border/70 pt-3">
-                  {isClaimed ? (
-                    <button
-                      type="button"
-                      disabled
-                      className="inline-flex h-9 w-full cursor-not-allowed items-center justify-center gap-1.5 rounded-xl border border-border bg-surface-secondary text-xs font-semibold text-text-muted"
-                    >
-                      <CheckIcon className="h-3.5 w-3.5 text-success" />
-                      Reward Claimed
-                    </button>
-                  ) : isUnlocked ? (
-                    <button
-                      type="button"
-                      onClick={() => handleClaimMilestone(milestone)}
-                      className="inline-flex h-9 w-full items-center justify-center rounded-xl bg-secondary text-xs font-bold text-background transition-opacity duration-150 hover:opacity-90"
-                    >
-                      Claim Reward
-                    </button>
                   ) : (
                     <button
                       type="button"
-                      disabled
-                      className="inline-flex h-9 w-full cursor-not-allowed items-center justify-center gap-1.5 rounded-xl border border-border bg-surface-secondary text-xs font-semibold text-text-muted opacity-80"
+                      disabled={!dailyBonus.eligible || claimingBonus}
+                      onClick={handleClaimDailyBonus}
+                      className="rounded-lg bg-secondary px-3.5 py-1.5 text-xs font-bold text-background hover:opacity-90 disabled:opacity-45"
                     >
-                      <LockIcon className="h-3 w-3" />
-                      {remaining} more {remaining === 1 ? "quest" : "quests"}
+                      {claimingBonus
+                        ? "Claiming..."
+                        : `Claim +${dailyBonus.xp} XP All-3 Bonus`}
                     </button>
-                  )}
-                </div>
-              </article>
-            );
-          })}
-        </div>
-      </section>
+                  )
+                )}
+              </div>
+            </div>
 
-      <p className="text-[11px] text-text-muted">
-        Sample quest data for frontend preview. Progress and reward claims reset
-        when you refresh the page until backend persistence is connected.
-      </p>
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
+              {dailyQuests.map((quest) => (
+                <QuestCard
+                  key={quest.id}
+                  quest={quest}
+                  onClaim={handleClaim}
+                  claimingId={claimingId}
+                  isLoggedIn={isLoggedIn}
+                  accent="primary"
+                />
+              ))}
+            </div>
+          </section>
+
+          {/* Weekly Quests */}
+          <section aria-label="Weekly quests" className="space-y-4">
+            <div className="flex items-end justify-between gap-2">
+              <div>
+                <h2 className="font-brand text-lg font-bold text-[#B4A9FA] sm:text-xl">
+                  Weekly Quests
+                </h2>
+                <p className="text-xs text-text-muted sm:text-sm">
+                  Larger weekly goals across Practice, Battles, and Streaks.
+                </p>
+              </div>
+              <span className="text-xs font-semibold text-text-muted">
+                {weeklyQuests.filter((q) => q.status === "Claimed").length}/{weeklyQuests.length} claimed
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
+              {weeklyQuests.map((quest) => (
+                <QuestCard
+                  key={quest.id}
+                  quest={quest}
+                  onClaim={handleClaim}
+                  claimingId={claimingId}
+                  isLoggedIn={isLoggedIn}
+                  accent="secondary"
+                />
+              ))}
+            </div>
+          </section>
+
+          {/* Milestone Rewards */}
+          <section aria-label="Milestone rewards" className="space-y-4">
+            <div className="flex items-end justify-between gap-2">
+              <div>
+                <h2 className="font-brand text-lg font-bold text-[#B4A9FA] sm:text-xl">
+                  Milestone Rewards
+                </h2>
+                <p className="text-xs text-text-muted sm:text-sm">
+                  Claimed quests so far: <strong className="text-foreground">{claimedCount}</strong> (lifetime milestones unlock automatically as you claim quests).
+                </p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+              {milestones.map((m) => {
+                const isClaimed = m.status === "Claimed";
+                const isUnlocked = m.status === "Completed" || isClaimed;
+                const percent = Math.min(100, Math.round((m.current / Math.max(1, m.target)) * 100));
+
+                return (
+                  <article
+                    key={m.id}
+                    className={`flex flex-col justify-between gap-4 rounded-2xl border border-b-4 bg-surface p-5 ${
+                      isClaimed
+                        ? "border-border border-b-border/80 opacity-85"
+                        : isUnlocked
+                          ? "border-border border-b-success"
+                          : "border-border border-b-[#8B7CF6]/50"
+                    }`}
+                  >
+                    <div>
+                      <div className="flex items-center justify-between gap-2">
+                        <span
+                          className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-semibold ${
+                            isClaimed
+                              ? "border-border bg-surface-secondary text-text-muted"
+                              : isUnlocked
+                                ? "border-success/40 bg-success/15 text-success"
+                                : "border-border bg-background/70 text-text-muted"
+                          }`}
+                        >
+                          {isClaimed ? <CheckIcon className="h-3 w-3" /> : !isUnlocked && <LockIcon className="h-3 w-3" />}
+                          {isClaimed ? "Claimed" : isUnlocked ? "Unlocked" : "Locked"}
+                        </span>
+                        <span className="rounded-md border border-secondary/35 bg-secondary/10 px-2 py-0.5 text-[11px] font-semibold text-secondary">
+                          {m.rewardLabel}
+                        </span>
+                      </div>
+
+                      <h3 className="font-brand mt-3 text-base font-bold text-foreground">
+                        {m.title}
+                      </h3>
+                      <p className="mt-1 text-xs text-text-muted">{m.description}</p>
+                    </div>
+
+                    <div className="space-y-3 border-t border-border/80 pt-3">
+                      <div>
+                        <div className="mb-1 flex items-center justify-between text-xs">
+                          <span className="text-text-muted">Quests claimed</span>
+                          <span className="font-semibold tabular-nums text-foreground">
+                            {m.current} / {m.target}
+                          </span>
+                        </div>
+                        <div className="h-2 w-full overflow-hidden rounded-full bg-background">
+                          <div
+                            className={`h-full rounded-full ${isUnlocked ? "bg-success" : "bg-[#8B7CF6]"}`}
+                            style={{ width: `${percent}%` }}
+                          />
+                        </div>
+                      </div>
+
+                      {isClaimed ? (
+                        <button
+                          type="button"
+                          disabled
+                          className="inline-flex h-10 w-full items-center justify-center gap-1.5 rounded-xl border border-border bg-surface-secondary text-xs font-semibold text-text-muted"
+                        >
+                          <CheckIcon className="h-3.5 w-3.5 text-success" />
+                          Reward Claimed
+                        </button>
+                      ) : isUnlocked && isLoggedIn ? (
+                        <button
+                          type="button"
+                          disabled={claimingId === m.id}
+                          onClick={() => handleClaim(m.id)}
+                          className="inline-flex h-10 w-full items-center justify-center rounded-xl bg-primary text-xs font-bold text-background hover:bg-[#FF9F56] disabled:opacity-60"
+                        >
+                          {claimingId === m.id ? "Claiming..." : "Claim Reward"}
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled
+                          className="inline-flex h-10 w-full items-center justify-center gap-1.5 rounded-xl border border-border bg-surface-secondary text-xs font-semibold text-text-muted"
+                        >
+                          <LockIcon className="h-3.5 w-3.5" />
+                          Locked
+                        </button>
+                      )}
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          </section>
+        </>
+      )}
     </main>
   );
 }

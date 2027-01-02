@@ -57,11 +57,22 @@ export function clearAuth() {
   window.dispatchEvent(new Event(AUTH_CHANGE_EVENT));
 }
 
+export function updateStoredUser(user) {
+  if (!user || typeof window === "undefined") return;
+  if (window.localStorage.getItem(TOKEN_KEY)) {
+    window.localStorage.setItem(USER_KEY, JSON.stringify(user));
+  } else if (window.sessionStorage.getItem(TOKEN_KEY)) {
+    window.sessionStorage.setItem(USER_KEY, JSON.stringify(user));
+  }
+  window.dispatchEvent(new Event(AUTH_CHANGE_EVENT));
+}
+
 export function getToken() {
-  return (
+  const token =
     window.localStorage.getItem(TOKEN_KEY) ||
-    window.sessionStorage.getItem(TOKEN_KEY)
-  );
+    window.sessionStorage.getItem(TOKEN_KEY);
+  if (!token || token === "undefined" || token === "null") return null;
+  return token;
 }
 
 // Cache the parsed user so repeated calls return the same object.

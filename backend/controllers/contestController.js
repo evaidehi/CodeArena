@@ -7,6 +7,7 @@ const {
     saveContestSubmission
 } = require("../services/contestService");
 const { runJudge } = require("../services/judgeService");
+const { syncUserQuestsAndAchievements } = require("../services/questService");
 
 const ALLOWED_LANGUAGES = ["javascript", "python", "cpp", "java"];
 const MAX_CODE_LENGTH = 20000;
@@ -131,6 +132,8 @@ async function submit(req, res) {
             executionTimeMs: Math.round((Number(judge.time) || 0) * 1000),
             memoryUsedKb: Number(judge.memory) || null
         });
+
+        await syncUserQuestsAndAchievements(req.user.id).catch(() => {});
 
         return res.status(201).json({
             analysis: null,

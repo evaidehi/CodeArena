@@ -1,16 +1,10 @@
 "use client";
 
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { apiRequest, getToken } from "@/lib/auth";
 import { useCurrentUser } from "@/lib/useCurrentUser";
-
-function ratingTitle(rating) {
-  if (rating >= 1900) return "Platinum";
-  if (rating >= 1600) return "Gold";
-  if (rating >= 1300) return "Silver";
-  return "Bronze";
-}
 
 function PixelBuddy({ className = "h-12 w-14" }) {
   return (
@@ -46,18 +40,25 @@ function formatJoined(value) {
   if (!value) return "";
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return "";
-  return date.toLocaleDateString("en-US", { month: "long", year: "numeric" });
+  return date.toLocaleDateString("en-IN", {
+    timeZone: "Asia/Kolkata",
+    month: "long",
+    year: "numeric",
+  });
 }
 
-function EmptyCard({ title, text }) {
-  return (
-    <div className="rounded-2xl border border-border bg-surface p-5">
-      <h3 className="font-brand text-base font-bold text-foreground">{title}</h3>
-      <p className="mt-2 rounded-xl border border-border bg-surface-secondary px-3 py-5 text-center text-xs text-text-muted">
-        {text}
-      </p>
-    </div>
-  );
+function formatIstDateTime(value) {
+  if (!value) return "";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  return date.toLocaleString("en-IN", {
+    timeZone: "Asia/Kolkata",
+    day: "numeric",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: true,
+  });
 }
 
 const HEATMAP_LEVELS = [
@@ -76,10 +77,18 @@ function heatLevel(count) {
   return 4;
 }
 
-function formatDayKey(date) {
-  const month = String(date.getMonth() + 1).padStart(2, "0");
-  const day = String(date.getDate()).padStart(2, "0");
-  return `${date.getFullYear()}-${month}-${day}`;
+// Formats a Date in Asia/Kolkata (YYYY-MM-DD) so heatmap squares match backend IST dates.
+function formatIstDayKey(date) {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Kolkata",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(date);
+  const y = parts.find((p) => p.type === "year")?.value;
+  const m = parts.find((p) => p.type === "month")?.value;
+  const d = parts.find((p) => p.type === "day")?.value;
+  return `${y}-${m}-${d}`;
 }
 
 function ActivityHeatmap({ activity }) {
@@ -88,15 +97,16 @@ function ActivityHeatmap({ activity }) {
     counts[item.date] = item.count;
   });
 
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  const start = new Date(today);
-  start.setDate(start.getDate() - 364);
-  start.setDate(start.getDate() - start.getDay());
+  const now = new Date();
+  const todayKey = formatIstDayKey(now);
+  const todayUtc = new Date(`${todayKey}T00:00:00Z`);
+  const startUtc = new Date(todayUtc);
+  startUtc.setUTCDate(startUtc.getUTCDate() - 364);
+  startUtc.setUTCDate(startUtc.getUTCDate() - startUtc.getUTCDay());
 
   const days = [];
-  for (let d = new Date(start); d <= today; d.setDate(d.getDate() + 1)) {
-    const key = formatDayKey(d);
+  for (let d = new Date(startUtc); d <= todayUtc; d.setUTCDate(d.getUTCDate() + 1)) {
+    const key = d.toISOString().slice(0, 10);
     days.push({ key, count: counts[key] || 0 });
   }
 
@@ -127,21 +137,31 @@ function ActivityHeatmap({ activity }) {
         {HEATMAP_LEVELS.map((cls, idx) => (
           <span key={idx} className={`h-2.5 w-2.5 rounded-sm ${cls}`} />
         ))}
-        <span>More</span>
+        <span>More (IST dates)</span>
       </div>
     </div>
   );
 }
 
 export default function ProfilePage() {
-  const { isLoggedIn, user, stats, loading } = useCurrentUser();
+  const { isLoggedIn, user, stats, recentSubmissions, contestHistory, loading } =
+    useCurrentUser();
   const router = useRouter();
+  const [achievements, setAchievements] = useState([]);
 
   useEffect(() => {
     if (!loading && !isLoggedIn) {
       router.replace("/login");
     }
   }, [loading, isLoggedIn, router]);
+
+  useEffect(() => {
+    const token = getToken();
+    if (!isLoggedIn || !token) return;
+    apiRequest("/api/quests/achievements", { token })
+      .then((data) => setAchievements(Array.isArray(data.achievements) ? data.achievements : []))
+      .catch(() => setAchievements([]));
+  }, [isLoggedIn]);
 
   if (loading || !isLoggedIn || !user) {
     return (
@@ -153,17 +173,9 @@ export default function ProfilePage() {
 
   const xp = Number(user.xp) || 0;
   const level = Number(user.level) || 1;
-  const rating = Number(user.rating) || 0;
-  const rank = ratingTitle(rating);
   const nextLevelXp = level * 200;
   const xpPercent = Math.min(100, Math.round((xp / nextLevelXp) * 100));
   const displayName = user.fullName || user.username || "Coder";
-  const initials = displayName
-    .split(" ")
-    .filter(Boolean)
-    .slice(0, 2)
-    .map((part) => part[0]?.toUpperCase())
-    .join("");
   const joined = formatJoined(user.createdAt);
 
   const statCards = [
@@ -174,20 +186,20 @@ export default function ProfilePage() {
       borderClass: "border-b-success",
     },
     {
-      label: `Battles attended · ${xp.toLocaleString()} XP`,
-      value: "0",
+      label: "Total submissions",
+      value: String(stats?.totalSubmissions ?? 0),
       valueClass: "text-primary",
       borderClass: "border-b-primary",
     },
     {
-      label: "Contests appeared",
-      value: "0",
+      label: "Current streak",
+      value: `${stats?.currentStreak ?? 0}d`,
       valueClass: "text-[#8B7CF6]",
       borderClass: "border-b-[#8B7CF6]",
     },
     {
-      label: "Rating",
-      value: rank,
+      label: "Total XP",
+      value: xp.toLocaleString(),
       valueClass: "text-secondary",
       borderClass: "border-b-secondary",
     },
@@ -195,7 +207,7 @@ export default function ProfilePage() {
 
   return (
     <main className="mx-auto flex w-full max-w-7xl flex-1 flex-col gap-5 px-4 py-5 sm:px-6 sm:py-6">
-      {/* Profile header: real account data only */}
+      {/* Profile header */}
       <header className="rounded-2xl border border-[#8B7CF6]/55 bg-gradient-to-br from-surface-secondary to-surface p-5 sm:p-6">
         <div className="flex flex-col gap-4 sm:flex-row sm:items-start">
           <div className="flex h-20 w-20 shrink-0 items-center justify-center rounded-2xl border-2 border-[#8B7CF6]/70 bg-surface-secondary">
@@ -214,9 +226,6 @@ export default function ProfilePage() {
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2">
               <span className="rounded-md border border-secondary/40 bg-secondary/15 px-2 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-secondary">
-                {rank} · {rating} rating
-              </span>
-              <span className="rounded-md border border-border bg-surface px-2 py-0.5 text-[11px] font-medium text-text-muted">
                 Level {level}
               </span>
               {joined && (
@@ -230,7 +239,11 @@ export default function ProfilePage() {
               {displayName}
             </h1>
             <p className="text-xs font-medium text-primary">@{user.username}</p>
-            <p className="mt-1 text-xs text-text-muted">{user.email}</p>
+            {user.bio && (
+              <p className="mt-2 max-w-2xl text-xs leading-relaxed text-text-muted sm:text-sm">
+                {user.bio}
+              </p>
+            )}
 
             <div className="mt-4 max-w-md">
               <div className="mb-1.5 flex items-center justify-between text-xs">
@@ -251,23 +264,31 @@ export default function ProfilePage() {
             </div>
           </div>
 
-          <Link
-            href="/"
-            className="inline-flex h-10 w-fit shrink-0 items-center justify-center rounded-xl border border-border bg-surface px-4 text-xs font-semibold text-foreground transition-colors hover:border-[#8B7CF6] hover:text-[#C4BBFF] sm:text-sm"
-          >
-            Back to home
-          </Link>
+          <div className="flex flex-wrap gap-2">
+            <Link
+              href="/settings"
+              className="inline-flex h-10 w-fit shrink-0 items-center justify-center rounded-xl bg-primary px-4 text-xs font-bold text-background transition-colors hover:bg-[#FF9F56] sm:text-sm"
+            >
+              Edit Profile &amp; Settings
+            </Link>
+            <Link
+              href="/"
+              className="inline-flex h-10 w-fit shrink-0 items-center justify-center rounded-xl border border-border bg-surface px-4 text-xs font-semibold text-foreground transition-colors hover:border-[#8B7CF6] hover:text-[#C4BBFF] sm:text-sm"
+            >
+              Home
+            </Link>
+          </div>
         </div>
       </header>
 
-      {/* Stats: real values only, all zero until features exist */}
+      {/* Coding Statistics */}
       <section aria-label="Account statistics" className="space-y-4">
         <div>
           <h2 className="font-brand text-lg font-bold text-[#B4A9FA] sm:text-xl">
             Coding Statistics
           </h2>
           <p className="text-xs text-text-muted">
-            These numbers fill in as you solve problems and join battles.
+            Real stats from your saved submissions and XP transactions.
           </p>
         </div>
 
@@ -290,28 +311,85 @@ export default function ProfilePage() {
         </div>
       </section>
 
-      {/* Sections that will use real data later */}
-      <section aria-label="History and collections" className="space-y-3">
-        <h2 className="font-brand text-lg font-bold text-[#B4A9FA] sm:text-xl">
-          History &amp; Collections
-        </h2>
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-          <EmptyCard
-            title="Contests"
-            text="No contests yet. Contest history will show here after you join one."
-          />
-          <EmptyCard
-            title="Battles"
-            text="No battles yet. Your match results will show here."
-          />
-          <EmptyCard
-            title="Saved problems"
-            text="No saved problems yet. Bookmark a problem to see it here."
-          />
-        </div>
-      </section>
+      {/* Recent Submissions & Contest History */}
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+        <section className="rounded-2xl border border-border bg-surface p-5">
+          <h2 className="font-brand text-base font-bold text-[#B4A9FA] sm:text-lg">
+            Recent Submissions
+          </h2>
+          {recentSubmissions.length === 0 ? (
+            <p className="mt-3 rounded-xl border border-border bg-surface-secondary px-4 py-6 text-center text-xs text-text-muted">
+              No practice submissions yet.
+            </p>
+          ) : (
+            <div className="mt-3 space-y-2">
+              {recentSubmissions.map((sub) => (
+                <div
+                  key={sub.id}
+                  className="flex items-center justify-between gap-2 rounded-xl border border-border bg-surface-secondary p-3 text-xs"
+                >
+                  <div className="min-w-0">
+                    <Link
+                      href={`/workspace?problem=${encodeURIComponent(sub.problemSlug)}`}
+                      className="font-semibold text-foreground hover:text-primary hover:underline"
+                    >
+                      {sub.problemTitle}
+                    </Link>
+                    <p className="text-[11px] text-text-muted">
+                      {sub.language} · {formatIstDateTime(sub.submittedAt)}
+                    </p>
+                  </div>
+                  <span
+                    className={`shrink-0 rounded-md border px-2 py-0.5 text-[10px] font-semibold ${
+                      sub.accepted
+                        ? "border-success/40 bg-success/15 text-success"
+                        : "border-[#FB7185]/40 bg-[#FB7185]/15 text-[#FB7185]"
+                    }`}
+                  >
+                    {sub.status}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
 
-      {/* Real activity heatmap and streak from saved submissions */}
+        <section className="rounded-2xl border border-border bg-surface p-5">
+          <h2 className="font-brand text-base font-bold text-[#B4A9FA] sm:text-lg">
+            Contest History
+          </h2>
+          {contestHistory.length === 0 ? (
+            <p className="mt-3 rounded-xl border border-border bg-surface-secondary px-4 py-6 text-center text-xs text-text-muted">
+              No contests joined yet.
+            </p>
+          ) : (
+            <div className="mt-3 space-y-2">
+              {contestHistory.map((item) => (
+                <Link
+                  key={item.contestId}
+                  href={`/contests/${item.contestId}`}
+                  className="flex items-center justify-between gap-2 rounded-xl border border-border bg-surface-secondary p-3 text-xs transition-colors hover:border-[#8B7CF6]"
+                >
+                  <div className="min-w-0">
+                    <p className="font-semibold text-foreground">{item.title}</p>
+                    <p className="text-[11px] text-text-muted">
+                      {formatIstDateTime(item.startTime)}
+                    </p>
+                  </div>
+                  <div className="shrink-0 text-right">
+                    <p className="font-bold text-secondary">{item.score} pts</p>
+                    <p className="text-[11px] text-text-muted">
+                      {item.problemsSolved} solved
+                    </p>
+                  </div>
+                </Link>
+              ))}
+            </div>
+          )}
+        </section>
+      </div>
+
+      {/* Activity Heatmap & Streak */}
       <section
         aria-label="Activity and streak"
         className="rounded-2xl border border-border bg-surface p-5"
@@ -322,7 +400,7 @@ export default function ProfilePage() {
               Activity heatmap
             </h2>
             <p className="text-xs text-text-muted">
-              One square per day. More submissions make it brighter.
+              One square per day in IST (Asia/Kolkata).
             </p>
           </div>
           <div className="flex flex-wrap gap-2 text-xs">
@@ -350,6 +428,79 @@ export default function ProfilePage() {
         <div className="mt-4">
           <ActivityHeatmap activity={stats?.activity} />
         </div>
+      </section>
+
+      {/* Achievements */}
+      <section
+        aria-label="Achievements"
+        className="rounded-2xl border border-border bg-surface p-5"
+      >
+        <div className="flex items-center justify-between gap-2">
+          <div>
+            <h2 className="font-brand text-base font-bold text-[#B4A9FA] sm:text-lg">
+              Achievements
+            </h2>
+            <p className="text-xs text-text-muted">
+              Unlocked automatically as you solve problems, build streaks, and compete.
+            </p>
+          </div>
+          <span className="text-xs font-semibold text-secondary">
+            {achievements.filter((a) => a.unlocked).length}/{achievements.length} unlocked
+          </span>
+        </div>
+
+        {achievements.length === 0 ? (
+          <p className="mt-3 rounded-xl border border-border bg-surface-secondary px-4 py-6 text-center text-xs text-text-muted">
+            No achievements loaded yet.
+          </p>
+        ) : (
+          <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {achievements.map((ach) => {
+              const pct = Math.min(100, Math.round((ach.current / Math.max(1, ach.target)) * 100));
+              return (
+                <div
+                  key={ach.id}
+                  className={`rounded-xl border p-4 text-xs ${
+                    ach.unlocked
+                      ? "border-success/50 bg-surface-secondary"
+                      : "border-border bg-background/60 opacity-85"
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span
+                      className={`rounded px-2 py-0.5 text-[10px] font-semibold ${
+                        ach.unlocked
+                          ? "bg-success/15 text-success"
+                          : "bg-surface text-text-muted"
+                      }`}
+                    >
+                      {ach.unlocked ? "Unlocked ✓" : ach.category}
+                    </span>
+                    <span className="font-semibold text-secondary">+{ach.xpReward} XP</span>
+                  </div>
+                  <p className="font-brand mt-2 text-sm font-bold text-foreground">
+                    {ach.title}
+                  </p>
+                  <p className="mt-1 text-[11px] text-text-muted">{ach.description}</p>
+                  <div className="mt-3">
+                    <div className="mb-1 flex items-center justify-between text-[10px] text-text-muted">
+                      <span>Progress</span>
+                      <span className="font-semibold text-foreground">
+                        {ach.current} / {ach.target}
+                      </span>
+                    </div>
+                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-surface">
+                      <div
+                        className={`h-full rounded-full ${ach.unlocked ? "bg-success" : "bg-[#8B7CF6]"}`}
+                        style={{ width: `${pct}%` }}
+                      />
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
       </section>
     </main>
   );

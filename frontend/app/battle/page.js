@@ -1,92 +1,17 @@
 "use client";
 
-import { useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
-import CreateRoomModal from "@/components/CreateRoomModal";
+import { useRouter } from "next/navigation";
+import { io } from "socket.io-client";
+import { API_URL, apiRequest, getToken } from "@/lib/auth";
+import { useCurrentUser } from "@/lib/useCurrentUser";
 
-const STATUS_FILTERS = ["All", "Live", "Upcoming", "Ended"];
-
-// Static mock data for the Battle Arena.
-// Real-time multiplayer & backend sync are not connected yet.
-const FEATURED_BATTLE = {
-  id: "graph-rush-48",
-  title: "Shortest Path Showdown",
-  description:
-    "Race head-to-head to optimize Dijkstra and BFS variations across weighted grids before the clock hits zero.",
-  status: "Live",
-  players: 28,
-  maxPlayers: 32,
-  timeRemaining: "18:42 left",
-  difficulty: "Medium",
-  topic: "Graphs",
-  prizeXp: "+350 XP",
-};
-
-const BATTLES = [
-  {
-    id: "array-blitz-12",
-    title: "Two-Pointer Blitz",
-    status: "Live",
-    players: "14 / 16",
-    duration: "20 min",
-    difficulty: "Easy",
-    topic: "Arrays",
-    topScore: "920 pts",
-  },
-  {
-    id: "dp-duel-7",
-    title: "Dynamic Programming Clash",
-    status: "Live",
-    players: "10 / 12",
-    duration: "45 min",
-    difficulty: "Hard",
-    topic: "Dynamic Programming",
-    topScore: "1,480 pts",
-  },
-  {
-    id: "tree-sprint-3",
-    title: "Binary Tree Sprint",
-    status: "Upcoming",
-    players: "6 / 16",
-    duration: "30 min",
-    difficulty: "Medium",
-    topic: "Trees",
-    topScore: "—",
-  },
-  {
-    id: "hashmap-heat-9",
-    title: "Hash Map Relay",
-    status: "Upcoming",
-    players: "9 / 20",
-    duration: "25 min",
-    difficulty: "Easy",
-    topic: "Hash Maps",
-    topScore: "—",
-  },
-  {
-    id: "greedy-showdown-4",
-    title: "Greedy Interval Masters",
-    status: "Ended",
-    players: "16 / 16",
-    duration: "30 min",
-    difficulty: "Medium",
-    topic: "Greedy",
-    topScore: "1,310 pts",
-  },
-  {
-    id: "graph-finals-2",
-    title: "Graph Theory Finals",
-    status: "Ended",
-    players: "24 / 24",
-    duration: "60 min",
-    difficulty: "Hard",
-    topic: "Graphs",
-    topScore: "1,940 pts",
-  },
-];
+const STATUS_FILTERS = ["All", "Waiting", "Live", "Ended"];
 
 const STATUS_BADGE = {
   Live: "border-success/40 bg-success/15 text-success",
+  Waiting: "border-secondary/40 bg-secondary/15 text-secondary",
   Upcoming: "border-secondary/40 bg-secondary/15 text-secondary",
   Ended: "border-border bg-surface-secondary text-text-muted",
 };
@@ -107,224 +32,389 @@ const DIFFICULTY_STYLES = {
 };
 
 export default function BattlePage() {
-  const [statusFilter, setStatusFilter] = useState("All");
-  const [modalOpen, setModalOpen] = useState(false);
-  const [modalInitialType, setModalInitialType] = useState("public");
-  const [modalKey, setModalKey] = useState(0);
-  const [remindedIds, setRemindedIds] = useState([]);
+  const router = useRouter();
+  const { isLoggedIn } = useCurrentUser();
 
-  const filteredBattles = BATTLES.filter(
-    (battle) => statusFilter === "All" || battle.status === statusFilter
-  );
+  const [rooms, setRooms] = useState([]);
+  const [pastBattles, setPastBattles] = useState([]);
+  const [invites, setInvites] = useState([]);
+  const [inviteErr, setInviteErr] = useState("");
+  const [problems, setProblems] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [statusFilter, setStatusFilter] = useState("All");
+  const [joinCode, setJoinCode] = useState("");
+
+  // Create room modal
+  const [modalOpen, setModalOpen] = useState(false);
+  const [roomType, setRoomType] = useState("Public");
+  const [battleMode, setBattleMode] = useState("Competitive");
+  const [title, setTitle] = useState("");
+  const [problemSlug, setProblemSlug] = useState("");
+  const [durationMinutes, setDurationMinutes] = useState(20);
+  const [maxPlayers, setMaxPlayers] = useState(4);
+  const [creating, setCreating] = useState(false);
+  const [createErr, setCreateErr] = useState("");
+
+  const loadData = useCallback(async () => {
+    setLoading(true);
+    setError("");
+    try {
+      const token = getToken();
+      const [roomsData, probsData, invitesData, pastData] = await Promise.all([
+        apiRequest("/api/battles", { token: token || undefined }),
+        apiRequest("/api/problems"),
+        token ? apiRequest("/api/battles/invites", { token }).catch(() => ({ invites: [] })) : Promise.resolve({ invites: [] }),
+        token ? apiRequest("/api/battles/past", { token }).catch(() => ({ battles: [] })) : Promise.resolve({ battles: [] }),
+      ]);
+      setRooms(Array.isArray(roomsData.rooms) ? roomsData.rooms : []);
+      setPastBattles(Array.isArray(pastData.battles) ? pastData.battles : []);
+      setInvites(Array.isArray(invitesData.invites) ? invitesData.invites : []);
+      const pList = Array.isArray(probsData.problems) ? probsData.problems : [];
+      setProblems(pList);
+      if (pList.length > 0 && !problemSlug) {
+        setProblemSlug(pList[0].slug);
+      }
+    } catch (err) {
+      setError(err.message || "Could not load battle rooms.");
+    } finally {
+      setLoading(false);
+    }
+  }, [problemSlug]);
+
+  useEffect(() => {
+    loadData();
+  }, [loadData, isLoggedIn]);
+
+  // Live Socket.IO listener for incoming battle room invites
+  useEffect(() => {
+    const token = getToken();
+    if (!isLoggedIn || !token) return;
+
+    const socket = io(API_URL, {
+      auth: { token },
+      transports: ["websocket", "polling"],
+    });
+
+    socket.on("battle:invite", (invite) => {
+      if (!invite?.roomCode) return;
+      setInvites((prev) => {
+        const rest = prev.filter((item) => item.roomCode !== invite.roomCode);
+        return [invite, ...rest];
+      });
+    });
+
+    socket.on("battle:invite-cancelled", ({ roomCode: cancelledCode } = {}) => {
+      if (!cancelledCode) return;
+      setInvites((prev) => prev.filter((item) => item.roomCode !== cancelledCode));
+    });
+
+    return () => {
+      socket.disconnect();
+    };
+  }, [isLoggedIn]);
+
+  async function handleRespondInvite(code, action) {
+    const token = getToken();
+    if (!token) return;
+    setInviteErr("");
+    try {
+      await apiRequest(`/api/battles/${encodeURIComponent(code)}/invite/respond`, {
+        method: "POST",
+        body: { action },
+        token,
+      });
+      setInvites((prev) => prev.filter((inv) => inv.roomCode !== code));
+      if (action === "accept") {
+        document.documentElement?.requestFullscreen?.().catch(() => {});
+        router.push(`/battle/${encodeURIComponent(code)}`);
+      }
+    } catch (err) {
+      setInviteErr(err.message || "Could not respond to invite.");
+    }
+  }
 
   function openCreateModal(type) {
-    setModalInitialType(type);
-    // Increment key so each open starts cleanly at Stage 1
-    setModalKey((prev) => prev + 1);
+    setRoomType(type);
+    setTitle("");
+    setCreateErr("");
     setModalOpen(true);
   }
 
-  function toggleReminder(battleId) {
-    setRemindedIds((prev) =>
-      prev.includes(battleId)
-        ? prev.filter((id) => id !== battleId)
-        : [...prev, battleId]
-    );
+  async function handleCreateRoom(event) {
+    event.preventDefault();
+    const token = getToken();
+    if (!token) {
+      setCreateErr("Please log in to create a room.");
+      return;
+    }
+
+    setCreating(true);
+    setCreateErr("");
+    try {
+      const data = await apiRequest("/api/battles", {
+        method: "POST",
+        body: {
+          title: title.trim(),
+          roomType,
+          battleMode,
+          problemSlug,
+          durationMinutes: Number(durationMinutes),
+          maxPlayers: Number(maxPlayers),
+        },
+        token,
+      });
+      setModalOpen(false);
+      router.push(`/battle/${data.room.roomCode}`);
+    } catch (err) {
+      setCreateErr(err.message || "Could not create room.");
+    } finally {
+      setCreating(false);
+    }
   }
+
+  function handleJoinByCode(event) {
+    event.preventDefault();
+    const clean = joinCode.trim().toUpperCase();
+    if (!clean) return;
+    document.documentElement?.requestFullscreen?.().catch(() => {});
+    router.push(`/battle/${encodeURIComponent(clean)}`);
+  }
+
+  const filteredRooms = rooms.filter(
+    (room) => statusFilter === "All" || room.status === statusFilter
+  );
+
+  const featuredRoom =
+    rooms.find((r) => r.status === "Live") ||
+    rooms.find((r) => r.status === "Waiting") ||
+    null;
 
   return (
     <main className="mx-auto flex w-full max-w-7xl flex-1 flex-col gap-5 px-4 py-5 sm:gap-6 sm:px-6 sm:py-6">
       {/* Page Heading */}
-      <header className="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
+      <header className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <h1 className="font-brand mt-1 text-2xl font-bold tracking-tight text-foreground sm:text-3xl">
             Battle Arena
           </h1>
           <p className="mt-1 text-sm text-text-muted">
-            Jump into live coding duels or spin up a room to compete with
-            friends.
+            Create a public or private room, compete head-to-head with a
+            server-controlled timer, and see live standings.
           </p>
         </div>
 
-        <span className="w-fit rounded-lg border border-border bg-surface px-3 py-1.5 text-xs text-text-muted">
-          Mock preview · Sample rooms
-        </span>
+        <form onSubmit={handleJoinByCode} className="flex items-center gap-2">
+          <input
+            type="text"
+            value={joinCode}
+            onChange={(e) => setJoinCode(e.target.value)}
+            placeholder="Enter room code..."
+            aria-label="Room code"
+            className="h-9 w-40 rounded-xl border border-border bg-surface px-3 font-mono text-xs uppercase text-foreground placeholder:normal-case placeholder:text-text-muted focus:border-primary focus:outline-none"
+          />
+          <button
+            type="submit"
+            className="h-9 rounded-xl bg-primary px-4 text-xs font-bold text-background hover:bg-[#FF9F56]"
+          >
+            Join Code
+          </button>
+        </form>
       </header>
 
-      {/* 1. Featured Live Battle */}
-      <section
-        aria-label="Featured live battle"
-        className="rounded-2xl border-2 border-[#8B7CF6]/80 bg-surface-secondary p-5 sm:p-6"
-      >
-        <div className="flex flex-col gap-5 lg:flex-row lg:items-center lg:justify-between">
-          <div className="min-w-0 flex-1">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="inline-flex items-center gap-1.5 rounded-md border border-success/45 bg-success/15 px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-wide text-success">
-                <span className="h-1.5 w-1.5 rounded-full bg-success" />
-                Live Featured
-              </span>
-              <span
-                className={`rounded-md border px-2 py-0.5 text-[11px] font-semibold ${
-                  DIFFICULTY_STYLES[FEATURED_BATTLE.difficulty].badge
-                }`}
+      {/* Pending Room Invites */}
+      {invites.length > 0 && (
+        <section
+          aria-label="Room invites"
+          className="rounded-2xl border border-secondary/50 bg-surface p-4"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="font-brand text-base font-bold text-secondary">
+              Battle Room Invites ({invites.length})
+            </h2>
+            {inviteErr && <p className="text-xs text-[#FB7185]">{inviteErr}</p>}
+          </div>
+          <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2">
+            {invites.map((inv) => (
+              <div
+                key={inv.roomCode}
+                className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-surface-secondary p-3 text-xs"
               >
-                {FEATURED_BATTLE.difficulty}
-              </span>
-              <span className="rounded-md border border-border bg-surface px-2 py-0.5 text-[11px] font-medium text-text-muted">
-                {FEATURED_BATTLE.topic}
-              </span>
+                <div>
+                  <p className="font-semibold text-foreground">{inv.title}</p>
+                  <p className="mt-0.5 text-[11px] text-text-muted">
+                    {inv.battleMode === "Coop" ? "Co-op" : "Competitive"} · {inv.difficulty} ·{" "}
+                    {inv.durationMinutes} min · Invited by @{inv.inviterUsername || inv.hostUsername}
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => handleRespondInvite(inv.roomCode, "accept")}
+                    className="rounded-lg bg-primary px-3 py-1.5 font-bold text-background hover:bg-[#FF9F56]"
+                  >
+                    Join
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleRespondInvite(inv.roomCode, "decline")}
+                    className="rounded-lg border border-border bg-surface px-3 py-1.5 font-semibold text-text-muted hover:text-foreground"
+                  >
+                    Decline
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {/* Featured Live / Waiting Battle */}
+      {featuredRoom && (
+        <section
+          aria-label="Featured battle"
+          className="rounded-2xl border-2 border-[#8B7CF6]/80 bg-surface-secondary p-5 sm:p-6"
+        >
+          <div className="flex flex-col gap-5 lg:flex-row lg:items-center lg:justify-between">
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <span
+                  className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-wide ${
+                    STATUS_BADGE[featuredRoom.status]
+                  }`}
+                >
+                  {featuredRoom.status === "Live" && (
+                    <span className="h-1.5 w-1.5 rounded-full bg-success" />
+                  )}
+                  {featuredRoom.status}
+                </span>
+                <span
+                  className={`rounded-md border px-2 py-0.5 text-[11px] font-semibold ${
+                    DIFFICULTY_STYLES[featuredRoom.difficulty]?.badge || ""
+                  }`}
+                >
+                  {featuredRoom.difficulty}
+                </span>
+                <span className="rounded-md border border-border bg-surface px-2 py-0.5 font-mono text-[11px] text-text-muted">
+                  Code: {featuredRoom.roomCode}
+                </span>
+              </div>
+
+              <h2 className="font-brand mt-3 text-2xl font-bold tracking-tight text-foreground sm:text-[28px]">
+                {featuredRoom.title}
+              </h2>
+              <p className="mt-1.5 text-sm text-text-muted">
+                Problem: <strong className="text-foreground">{featuredRoom.problemTitle}</strong> · Host: @{featuredRoom.hostUsername}
+              </p>
+
+              <div className="mt-4 flex flex-wrap items-center gap-2.5 text-xs">
+                <span className="rounded-lg border border-border bg-surface px-3 py-1.5 text-text-muted">
+                  Players:{" "}
+                  <strong className="font-semibold tabular-nums text-foreground">
+                    {featuredRoom.playerCount}/{featuredRoom.maxPlayers}
+                  </strong>
+                </span>
+                <span className="rounded-lg border border-border bg-surface px-3 py-1.5 text-text-muted">
+                  Duration:{" "}
+                  <strong className="font-semibold text-primary">
+                    {featuredRoom.durationMinutes} min
+                  </strong>
+                </span>
+              </div>
             </div>
 
-            <h2 className="font-brand mt-3 text-2xl font-bold tracking-tight text-foreground sm:text-[28px]">
-              {FEATURED_BATTLE.title}
-            </h2>
-            <p className="mt-1.5 max-w-2xl text-sm leading-relaxed text-text-muted">
-              {FEATURED_BATTLE.description}
-            </p>
-
-            {/* Quick metrics */}
-            <div className="mt-4 flex flex-wrap items-center gap-2.5 text-xs">
-              <span className="rounded-lg border border-border bg-surface px-3 py-1.5 text-text-muted">
-                Players:{" "}
-                <strong className="font-semibold tabular-nums text-foreground">
-                  {FEATURED_BATTLE.players}/{FEATURED_BATTLE.maxPlayers}
-                </strong>
-              </span>
-              <span className="rounded-lg border border-border bg-surface px-3 py-1.5 text-text-muted">
-                Remaining:{" "}
-                <strong className="font-mono font-semibold text-primary">
-                  {FEATURED_BATTLE.timeRemaining}
-                </strong>
-              </span>
-              <span className="rounded-lg border border-border bg-surface px-3 py-1.5 text-text-muted">
-                Reward:{" "}
-                <strong className="font-semibold text-secondary">
-                  {FEATURED_BATTLE.prizeXp}
-                </strong>
-              </span>
+            <div className="flex shrink-0 flex-col gap-2 sm:flex-row lg:min-w-[190px] lg:flex-col">
+              <Link
+                href={`/battle/${featuredRoom.roomCode}`}
+                onClick={() => {
+                  document.documentElement?.requestFullscreen?.().catch(() => {});
+                }}
+                className="inline-flex h-11 items-center justify-center rounded-xl bg-primary px-6 text-sm font-bold text-background transition-colors duration-150 hover:bg-[#FF9F56]"
+              >
+                {featuredRoom.isParticipant ? "Rejoin Battle →" : "Open Room →"}
+              </Link>
+              <Link
+                href={`/battle/${featuredRoom.roomCode}?spectator=1`}
+                className="inline-flex h-11 items-center justify-center rounded-xl border border-foreground/60 bg-transparent px-6 text-sm font-semibold text-foreground transition-colors duration-150 hover:border-success hover:text-success"
+              >
+                Watch Live
+              </Link>
             </div>
           </div>
+        </section>
+      )}
 
-          <div className="flex shrink-0 flex-col gap-2 sm:flex-row lg:flex-col lg:min-w-[190px]">
-            <Link
-              href={`/workspace?battle=${FEATURED_BATTLE.id}`}
-              className="inline-flex h-11 items-center justify-center rounded-xl bg-primary px-6 text-sm font-bold text-background transition-colors duration-150 hover:bg-[#FF9F56]"
-            >
-              Join Battle →
-            </Link>
-            <Link
-              href={`/spectator?battle=${FEATURED_BATTLE.id}`}
-              className="inline-flex h-11 items-center justify-center rounded-xl border border-foreground/60 bg-transparent px-6 text-sm font-semibold text-foreground transition-colors duration-150 hover:border-success hover:text-success"
-            >
-              Watch Live
-            </Link>
-          </div>
-        </div>
-      </section>
-
-      {/* 2. Play with Friends */}
+      {/* Play with Friends */}
       <section aria-label="Play with friends">
-        <div className="mb-3 flex flex-wrap items-end justify-between gap-2">
-          <div>
-            <h2 className="font-brand text-lg font-bold text-[#B4A9FA] sm:text-xl">
-              Play with Friends
-            </h2>
-            <p className="text-xs text-text-muted sm:text-sm">
-              Host a custom battle room in seconds — open to everyone or invite
-              only.
-            </p>
-          </div>
+        <div className="mb-3">
+          <h2 className="font-brand text-lg font-bold text-[#B4A9FA] sm:text-xl">
+            Host a Battle Room
+          </h2>
+          <p className="text-xs text-text-muted sm:text-sm">
+            Create a public room for anyone to join, or a private room with a shareable code.
+          </p>
         </div>
 
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 sm:gap-5">
-          {/* Public Room Card */}
-          <div className="flex flex-col justify-between gap-4 rounded-2xl border border-border border-l-4 border-l-success bg-surface p-5 transition-colors hover:border-y-[#4B3F87] hover:border-r-[#4B3F87]">
+        <div className="grid grid-cols-1 gap-4 sm:gap-5 md:grid-cols-2">
+          <div className="flex flex-col justify-between gap-4 rounded-2xl border border-border border-l-4 border-l-primary bg-surface p-5">
             <div>
-              <span className="inline-flex rounded-md border border-success/40 bg-success/15 px-2 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-success">
-                Open Lobby
-              </span>
-              <h3 className="font-brand mt-2.5 text-xl font-bold text-foreground">
+              <h3 className="font-brand text-lg font-bold text-foreground">
                 Public Room
               </h3>
-              <p className="mt-1.5 text-sm leading-relaxed text-text-muted">
-                Anyone on CodeArena can discover and join your room from the
-                live battles grid. Great for quick community matches.
+              <p className="mt-1 text-xs text-text-muted sm:text-sm">
+                Listed in the arena so any logged-in coder can join before the host starts.
               </p>
-              <ul className="mt-3 space-y-1 text-xs text-text-muted">
-                <li>• Listed publicly with live player counter</li>
-                <li>• Custom difficulty, topic, and timer</li>
-              </ul>
             </div>
-
             <button
               type="button"
-              onClick={() => openCreateModal("public")}
-              className="inline-flex h-10 w-fit items-center justify-center rounded-xl bg-success px-5 text-xs font-bold text-background transition-opacity duration-150 hover:opacity-90 sm:text-sm"
+              onClick={() => openCreateModal("Public")}
+              disabled={!isLoggedIn}
+              className="w-fit rounded-xl bg-primary px-4 py-2 text-xs font-bold text-background hover:bg-[#FF9F56] disabled:opacity-50"
             >
-              Create Public Room
+              {isLoggedIn ? "Create Public Room" : "Log in to Create"}
             </button>
           </div>
 
-          {/* Private Room Card */}
-          <div className="flex flex-col justify-between gap-4 rounded-2xl border border-border border-l-4 border-l-[#8B7CF6] bg-surface p-5 transition-colors hover:border-y-[#4B3F87] hover:border-r-[#4B3F87]">
+          <div className="flex flex-col justify-between gap-4 rounded-2xl border border-border border-l-4 border-l-[#8B7CF6] bg-surface p-5">
             <div>
-              <span className="inline-flex rounded-md border border-[#8B7CF6]/40 bg-[#8B7CF6]/20 px-2 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-[#C4BBFF]">
-                Invite Only
-              </span>
-              <h3 className="font-brand mt-2.5 text-xl font-bold text-foreground">
+              <h3 className="font-brand text-lg font-bold text-foreground">
                 Private Room
               </h3>
-              <p className="mt-1.5 text-sm leading-relaxed text-text-muted">
-                Only invited participants can join using your unique room code.
-                Ideal for squad practice and friendly 1v1 duels.
+              <p className="mt-1 text-xs text-text-muted sm:text-sm">
+                Hidden from the public list — share the room code with friends to join.
               </p>
-              <ul className="mt-3 space-y-1 text-xs text-text-muted">
-                <li>• Search and invite multiple friends</li>
-                <li>• Generates a unique shareable room code</li>
-              </ul>
             </div>
-
             <button
               type="button"
-              onClick={() => openCreateModal("private")}
-              className="inline-flex h-10 w-fit items-center justify-center rounded-xl bg-[#8B7CF6] px-5 text-xs font-bold text-background transition-opacity duration-150 hover:opacity-90 sm:text-sm"
+              onClick={() => openCreateModal("Private")}
+              disabled={!isLoggedIn}
+              className="w-fit rounded-xl border border-[#8B7CF6] bg-[#8B7CF6]/15 px-4 py-2 text-xs font-bold text-[#C4BBFF] hover:bg-[#8B7CF6]/25 disabled:opacity-50"
             >
-              Create Private Room
+              {isLoggedIn ? "Create Private Room" : "Log in to Create"}
             </button>
           </div>
         </div>
       </section>
 
-      {/* 3. Available Battles */}
+      {/* Available Battles */}
       <section aria-label="Available battles" className="space-y-4">
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <div>
-            <h2 className="font-brand text-lg font-bold text-[#B4A9FA] sm:text-xl">
-              Available Battles
-            </h2>
-            <p className="text-xs text-text-muted">
-              Showing {filteredBattles.length} of {BATTLES.length} sample rooms
-            </p>
-          </div>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h2 className="font-brand text-lg font-bold text-[#B4A9FA] sm:text-xl">
+            Battle Rooms ({filteredRooms.length})
+          </h2>
 
-          <div
-            role="group"
-            aria-label="Filter battles by status"
-            className="flex flex-wrap items-center gap-2"
-          >
+          <div className="flex flex-wrap items-center gap-2">
             {STATUS_FILTERS.map((status) => {
-              const isActive = statusFilter === status;
-
+              const active = statusFilter === status;
               return (
                 <button
                   key={status}
                   type="button"
                   onClick={() => setStatusFilter(status)}
-                  aria-pressed={isActive}
-                  className={`rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors duration-150 ${
-                    isActive
+                  className={`rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors ${
+                    active
                       ? "border-primary bg-primary/20 text-primary"
-                      : "border-border bg-surface text-text-muted hover:bg-surface-secondary hover:text-foreground"
+                      : "border-border bg-surface text-text-muted hover:text-foreground"
                   }`}
                 >
                   {status}
@@ -334,112 +424,292 @@ export default function BattlePage() {
           </div>
         </div>
 
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 lg:gap-5">
-          {filteredBattles.map((battle) => {
-            const diffStyle = DIFFICULTY_STYLES[battle.difficulty];
-            const isReminded = remindedIds.includes(battle.id);
+        {loading ? (
+          <div className="rounded-2xl border border-border bg-surface p-10 text-center text-sm text-text-muted">
+            Loading battle rooms...
+          </div>
+        ) : error ? (
+          <div className="rounded-2xl border border-[#FB7185]/45 bg-surface p-10 text-center text-sm text-[#FBCFE8]">
+            {error}
+          </div>
+        ) : filteredRooms.length === 0 ? (
+          <div className="rounded-2xl border border-border bg-surface p-10 text-center text-sm text-text-muted">
+            No battle rooms yet. Create one above!
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            {filteredRooms.map((room) => {
+              const style = DIFFICULTY_STYLES[room.difficulty] || DIFFICULTY_STYLES.Easy;
+              return (
+                <article
+                  key={room.id}
+                  className={`flex flex-col justify-between gap-4 rounded-2xl border border-border border-b-4 bg-surface p-5 ${style.cardBorder}`}
+                >
+                  <div>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span
+                        className={`rounded-md border px-2 py-0.5 text-[11px] font-semibold ${
+                          STATUS_BADGE[room.status]
+                        }`}
+                      >
+                        {room.status}
+                      </span>
+                      <span className="font-mono text-[11px] text-text-muted">
+                        {room.battleMode === "Coop" ? "Co-op" : "Competitive"} · {room.roomType} · {room.roomCode}
+                      </span>
+                    </div>
 
-            return (
-              <article
-                key={battle.id}
-                className={`flex flex-col justify-between gap-4 rounded-2xl border border-border border-b-4 bg-surface p-5 transition-colors duration-150 hover:border-x-[#4B3F87] hover:border-t-[#4B3F87] ${diffStyle.cardBorder}`}
-              >
-                <div>
+                    <h3 className="font-brand mt-3 text-lg font-bold text-foreground">
+                      {room.title}
+                    </h3>
+                    <p className="mt-1 text-xs text-text-muted">
+                      {room.problemTitle} · {room.difficulty}
+                    </p>
+
+                    <div className="mt-3 flex flex-wrap gap-3 text-xs text-text-muted">
+                      <span>Players: {room.playerCount}/{room.maxPlayers}</span>
+                      <span>{room.durationMinutes} min</span>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2 border-t border-border/70 pt-3">
+                    <Link
+                      href={`/battle/${room.roomCode}?spectator=1`}
+                      className="text-xs font-semibold text-text-muted hover:text-foreground"
+                    >
+                      Watch
+                    </Link>
+                    <Link
+                      href={`/battle/${room.roomCode}`}
+                      className="rounded-xl bg-primary px-4 py-1.5 text-xs font-bold text-background hover:bg-[#FF9F56]"
+                    >
+                      {room.isParticipant ? "Rejoin →" : room.status === "Ended" ? "View Results" : "Enter →"}
+                    </Link>
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
+      {/* Past Battles */}
+      {isLoggedIn && (
+        <section aria-label="Past battles" className="space-y-4">
+          <div>
+            <h2 className="font-brand text-lg font-bold text-[#B4A9FA] sm:text-xl">
+              Past Battles ({pastBattles.length})
+            </h2>
+            <p className="text-xs text-text-muted sm:text-sm">
+              Every ended Competitive or Co-op room you created or joined, including rooms ended by the host.
+            </p>
+          </div>
+
+          {pastBattles.length === 0 ? (
+            <div className="rounded-2xl border border-border bg-surface p-6 text-center text-xs text-text-muted">
+              No past battles yet.
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+              {pastBattles.map((b) => (
+                <article
+                  key={b.id}
+                  className="flex flex-col justify-between gap-3 rounded-2xl border border-border bg-surface p-4 text-xs"
+                >
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span
-                      className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-[11px] font-semibold ${
-                        STATUS_BADGE[battle.status]
-                      }`}
-                    >
-                      {battle.status === "Live" && (
-                        <span className="h-1.5 w-1.5 rounded-full bg-success" />
-                      )}
-                      {battle.status}
-                    </span>
-
-                    <span
-                      className={`rounded-md border px-2 py-0.5 text-[11px] font-semibold ${diffStyle.badge}`}
-                    >
-                      {battle.difficulty}
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="rounded border border-border bg-surface-secondary px-2 py-0.5 font-semibold text-primary">
+                        {b.battleMode === "Coop" ? "Co-op" : "Competitive"}
+                      </span>
+                      <span
+                        className={`rounded border px-2 py-0.5 font-semibold ${
+                          b.myResult === "Win" || b.myResult === "Completed"
+                            ? "border-success/40 bg-success/15 text-success"
+                            : b.myResult === "Draw"
+                              ? "border-secondary/40 bg-secondary/15 text-secondary"
+                              : "border-border bg-surface-secondary text-text-muted"
+                        }`}
+                      >
+                        {b.myResult}
+                      </span>
+                      <span className="font-semibold text-secondary">
+                        Score: {b.myScore}
+                      </span>
+                    </div>
+                    <span className="text-[11px] text-text-muted">
+                      {b.date
+                        ? new Date(b.date).toLocaleString("en-IN", {
+                            timeZone: "Asia/Kolkata",
+                            day: "numeric",
+                            month: "short",
+                            hour: "2-digit",
+                            minute: "2-digit",
+                            hour12: true,
+                          }) + " IST"
+                        : ""}
                     </span>
                   </div>
 
-                  <h3 className="font-brand mt-3 text-lg font-bold tracking-tight text-foreground">
-                    {battle.title}
-                  </h3>
-                  <p className="mt-0.5 text-xs text-text-muted">
-                    Topic: {battle.topic}
-                  </p>
+                  <div>
+                    <h3 className="font-brand text-sm font-bold text-foreground">
+                      {b.title}
+                    </h3>
+                    <p className="mt-0.5 text-[11px] text-text-muted">
+                      Problem: <strong className="text-foreground">{b.problemTitle}</strong> ({b.difficulty})
+                    </p>
+                  </div>
 
-                  <dl className="mt-3.5 grid grid-cols-3 gap-2 rounded-xl border border-border bg-surface-secondary p-2.5 text-center text-xs">
-                    <div>
-                      <dt className="text-[10px] text-text-muted">Players</dt>
-                      <dd className="mt-0.5 font-semibold tabular-nums text-foreground">
-                        {battle.players}
-                      </dd>
-                    </div>
-                    <div>
-                      <dt className="text-[10px] text-text-muted">Duration</dt>
-                      <dd className="mt-0.5 font-semibold tabular-nums text-foreground">
-                        {battle.duration}
-                      </dd>
-                    </div>
-                    <div>
-                      <dt className="text-[10px] text-text-muted">Top Score</dt>
-                      <dd className="mt-0.5 font-semibold tabular-nums text-secondary">
-                        {battle.topScore}
-                      </dd>
-                    </div>
-                  </dl>
-                </div>
+                  <div className="flex flex-wrap items-center gap-1.5 border-t border-border/70 pt-2.5">
+                    <span className="text-[11px] text-text-muted">Participants:</span>
+                    {b.participants.map((p) => (
+                      <span
+                        key={p.userId}
+                        className="rounded-md border border-border bg-surface-secondary px-2 py-0.5 text-[10px] font-medium text-foreground"
+                      >
+                        @{p.username} ({p.score})
+                      </span>
+                    ))}
+                  </div>
+                </article>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
 
-                <div className="flex items-center justify-end border-t border-border/70 pt-3">
-                  {battle.status === "Live" && (
-                    <Link
-                      href={`/workspace?battle=${battle.id}`}
-                      className="inline-flex w-full items-center justify-center rounded-xl bg-primary px-4 py-2 text-xs font-bold text-background transition-colors hover:bg-[#FF9F56]"
-                    >
-                      Join Battle →
-                    </Link>
-                  )}
+      {/* Create Room Modal */}
+      {modalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Create Battle Room"
+        >
+          <form
+            onSubmit={handleCreateRoom}
+            className="w-full max-w-md space-y-4 rounded-2xl border border-border bg-surface p-6 shadow-xl"
+          >
+            <div className="flex items-center justify-between">
+              <h2 className="font-brand text-lg font-bold text-foreground">
+                Create {roomType} Battle Room
+              </h2>
+              <button
+                type="button"
+                onClick={() => setModalOpen(false)}
+                className="text-xs font-semibold text-text-muted hover:text-foreground"
+              >
+                Close
+              </button>
+            </div>
 
-                  {battle.status === "Upcoming" && (
-                    <button
-                      type="button"
-                      onClick={() => toggleReminder(battle.id)}
-                      aria-pressed={isReminded}
-                      className={`inline-flex w-full items-center justify-center rounded-xl border px-4 py-2 text-xs font-semibold transition-colors ${
-                        isReminded
-                          ? "border-secondary/50 bg-secondary/15 text-secondary"
-                          : "border-border bg-surface-secondary text-foreground hover:border-secondary hover:text-secondary"
-                      }`}
-                    >
-                      {isReminded ? "Reminder Set ✓" : "Notify Me"}
-                    </button>
-                  )}
+            <div>
+              <label className="block text-xs font-semibold text-text-muted">
+                Battle Mode
+              </label>
+              <div className="mt-1 grid grid-cols-2 gap-2">
+                {[
+                  { key: "Competitive", label: "Competitive (1v1 / FFA)" },
+                  { key: "Coop", label: "Co-op (Shared Editor)" },
+                ].map((m) => (
+                  <button
+                    key={m.key}
+                    type="button"
+                    onClick={() => setBattleMode(m.key)}
+                    className={`rounded-xl border px-3 py-2 text-xs font-semibold transition-colors ${
+                      battleMode === m.key
+                        ? "border-primary bg-primary/20 text-primary"
+                        : "border-border bg-surface-secondary text-text-muted hover:text-foreground"
+                    }`}
+                  >
+                    {m.label}
+                  </button>
+                ))}
+              </div>
+            </div>
 
-                  {battle.status === "Ended" && (
-                    <Link
-                      href={`/spectator?battle=${battle.id}`}
-                      className="inline-flex w-full items-center justify-center rounded-xl border border-border bg-surface-secondary px-4 py-2 text-xs font-semibold text-text-muted transition-colors hover:border-[#8B7CF6] hover:text-foreground"
-                    >
-                      View Recap
-                    </Link>
-                  )}
-                </div>
-              </article>
-            );
-          })}
+            <div>
+              <label className="block text-xs font-semibold text-text-muted">
+                Room Name
+              </label>
+              <input
+                type="text"
+                required
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                placeholder="e.g. Evening Two-Sum Duel"
+                className="mt-1 h-10 w-full rounded-xl border border-border bg-surface-secondary px-3 text-sm text-foreground focus:border-primary focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-text-muted">
+                Problem
+              </label>
+              <select
+                value={problemSlug}
+                onChange={(e) => setProblemSlug(e.target.value)}
+                className="mt-1 h-10 w-full rounded-xl border border-border bg-surface-secondary px-3 text-sm text-foreground focus:border-primary focus:outline-none"
+              >
+                {problems.map((p) => (
+                  <option key={p.slug} value={p.slug}>
+                    {p.title} ({p.difficulty})
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-semibold text-text-muted">
+                  Duration (minutes)
+                </label>
+                <input
+                  type="number"
+                  min={5}
+                  max={180}
+                  value={durationMinutes}
+                  onChange={(e) => setDurationMinutes(e.target.value)}
+                  className="mt-1 h-10 w-full rounded-xl border border-border bg-surface-secondary px-3 text-sm text-foreground focus:border-primary focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-text-muted">
+                  Max Players
+                </label>
+                <input
+                  type="number"
+                  min={2}
+                  max={20}
+                  value={maxPlayers}
+                  onChange={(e) => setMaxPlayers(e.target.value)}
+                  className="mt-1 h-10 w-full rounded-xl border border-border bg-surface-secondary px-3 text-sm text-foreground focus:border-primary focus:outline-none"
+                />
+              </div>
+            </div>
+
+            {createErr && (
+              <p className="text-xs font-semibold text-[#FB7185]">{createErr}</p>
+            )}
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setModalOpen(false)}
+                className="rounded-xl border border-border bg-surface-secondary px-4 py-2 text-xs font-semibold text-text-muted"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={creating}
+                className="rounded-xl bg-primary px-5 py-2 text-xs font-bold text-background hover:bg-[#FF9F56] disabled:opacity-60"
+              >
+                {creating ? "Creating..." : "Create Room"}
+              </button>
+            </div>
+          </form>
         </div>
-      </section>
-
-      {/* 4-Stage Room Creation Modal */}
-      <CreateRoomModal
-        key={modalKey}
-        isOpen={modalOpen}
-        initialRoomType={modalInitialType}
-        onClose={() => setModalOpen(false)}
-      />
+      )}
     </main>
   );
 }

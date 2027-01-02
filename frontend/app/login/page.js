@@ -130,11 +130,11 @@ export default function LoginPage() {
 
   function validateForm() {
     const nextErrors = {};
-    const trimmedEmail = email.trim();
+    const trimmed = email.trim();
 
-    if (!trimmedEmail) {
-      nextErrors.email = "Please enter your email address.";
-    } else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
+    if (!trimmed) {
+      nextErrors.email = "Please enter your email or username.";
+    } else if (trimmed.includes("@") && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed)) {
       nextErrors.email = "Please enter a valid email address.";
     }
 
@@ -158,7 +158,7 @@ export default function LoginPage() {
     try {
       const data = await apiRequest("/api/auth/login", {
         method: "POST",
-        body: { email: email.trim().toLowerCase(), password },
+        body: { identifier: email.trim(), password },
       });
       saveAuth(data, rememberMe);
       router.push("/");
@@ -284,19 +284,19 @@ export default function LoginPage() {
               </div>
 
               <form onSubmit={handleSubmit} noValidate className="space-y-4">
-                {/* Email */}
+                {/* Email or Username */}
                 <div>
                   <label
                     htmlFor="login-email"
                     className="mb-1.5 block text-xs font-semibold text-foreground"
                   >
-                    Email Address
+                    Email or username
                   </label>
                   <input
                     id="login-email"
-                    name="email"
-                    type="email"
-                    autoComplete="email"
+                    name="identifier"
+                    type="text"
+                    autoComplete="username"
                     value={email}
                     onChange={(event) => {
                       setEmail(event.target.value);
@@ -305,7 +305,7 @@ export default function LoginPage() {
                       }
                       if (formError) setFormError("");
                     }}
-                    placeholder="you@example.com"
+                    placeholder="you@example.com or your_username"
                     aria-invalid={Boolean(errors.email)}
                     aria-describedby={errors.email ? "email-error" : undefined}
                     className={`h-11 w-full rounded-xl border bg-surface-secondary px-3.5 text-sm text-foreground placeholder:text-text-muted/70 transition-colors focus:outline-none focus:ring-2 ${

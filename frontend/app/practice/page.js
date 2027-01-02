@@ -146,16 +146,24 @@ export default function PracticePage() {
           </p>
         </div>
 
-        <div className="shrink-0 rounded-xl border border-border bg-surface-secondary px-3.5 py-2 text-xs text-text-muted">
-          Showing{" "}
-          <strong className="font-semibold tabular-nums text-foreground">
-            {filteredProblems.length}
-          </strong>{" "}
-          of{" "}
-          <strong className="font-semibold tabular-nums text-foreground">
-            {problems.length}
-          </strong>{" "}
-          problems
+        <div className="flex flex-wrap items-center gap-2.5">
+          <Link
+            href="/practice/submit"
+            className="rounded-xl border border-secondary/50 bg-secondary/15 px-3.5 py-2 text-xs font-bold text-secondary hover:bg-secondary/25"
+          >
+            + Submit Question
+          </Link>
+          <div className="shrink-0 rounded-xl border border-border bg-surface-secondary px-3.5 py-2 text-xs text-text-muted">
+            Showing{" "}
+            <strong className="font-semibold tabular-nums text-foreground">
+              {filteredProblems.length}
+            </strong>{" "}
+            of{" "}
+            <strong className="font-semibold tabular-nums text-foreground">
+              {problems.length}
+            </strong>{" "}
+            problems
+          </div>
         </div>
       </header>
 

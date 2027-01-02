@@ -233,6 +233,9 @@ export default function ContestDetailPage() {
                   {contest.status === "Ongoing" && contest.isRegistered ? (
                     <Link
                       href={`/workspace?contest=${contest.id}&problem=${encodeURIComponent(prob.slug)}`}
+                      onClick={() => {
+                        document.documentElement?.requestFullscreen?.().catch(() => {});
+                      }}
                       className="rounded-xl bg-primary px-4 py-1.5 text-xs font-bold text-background hover:bg-[#FF9F56]"
                     >
                       Solve →

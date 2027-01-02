@@ -144,9 +144,9 @@ export default function RegisterPage() {
 
     if (!trimmedUsername) {
       nextErrors.username = "Please choose a username.";
-    } else if (!/^[a-zA-Z0-9_]{3,30}$/.test(trimmedUsername)) {
+    } else if (!/^[a-zA-Z0-9_]{3,20}$/.test(trimmedUsername)) {
       nextErrors.username =
-        "Username must be 3 to 30 characters and use only letters, numbers and underscore.";
+        "Username must be 3 to 20 characters and use only letters, numbers and underscore.";
     }
 
     if (!trimmedEmail) {

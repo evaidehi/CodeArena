@@ -102,10 +102,12 @@ async function listContests(userId) {
 
 async function getContestLeaderboard(contestId) {
     const result = await pool.query(
-        `SELECT cp.user_id, u.username, u.full_name,
+        `SELECT cp.user_id,
+                COALESCE(u.username, 'Deleted user') AS username,
+                u.full_name,
                 cp.score, cp.problems_solved, cp.penalty_time_seconds, cp.registered_at
          FROM contest_participants cp
-         JOIN users u ON u.id = cp.user_id
+         LEFT JOIN users u ON u.id = cp.user_id
          WHERE cp.contest_id = $1
          ORDER BY cp.score DESC, cp.penalty_time_seconds ASC, cp.problems_solved DESC, cp.registered_at ASC`,
         [contestId]
@@ -115,7 +117,7 @@ async function getContestLeaderboard(contestId) {
         rank: idx + 1,
         userId: row.user_id,
         username: row.username,
-        fullName: row.full_name,
+        fullName: row.full_name || null,
         score: Number(row.score) || 0,
         problemsSolved: Number(row.problems_solved) || 0,
         penaltyTimeSeconds: Number(row.penalty_time_seconds) || 0
@@ -447,7 +449,7 @@ async function saveContestSubmission({
             leaderboard
         };
     } catch (error) {
-        await client.query("ROLLBACK").catch(() => {});
+        await client.query("ROLLBACK").catch(() => { });
         throw error;
     } finally {
         client.release();

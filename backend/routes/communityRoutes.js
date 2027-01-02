@@ -1,5 +1,5 @@
 const express = require("express");
-const { list, create, remove, like, comment } = require("../controllers/communityController");
+const { list, create, remove, like, comment, reportPost, reportComment } = require("../controllers/communityController");
 const { requireAuth } = require("../middleware/auth");
 const { createRateLimiter } = require("../middleware/rateLimit");
 
@@ -17,5 +17,7 @@ router.post("/posts", writeLimiter, create);
 router.delete("/posts/:id", remove);
 router.post("/posts/:id/like", like);
 router.post("/posts/:id/comments", writeLimiter, comment);
+router.post("/posts/:id/report", writeLimiter, reportPost);
+router.post("/comments/:id/report", writeLimiter, reportComment);
 
 module.exports = router;

@@ -4,7 +4,8 @@ import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { LANGUAGES } from "@/lib/workspaceProblems";
-import { apiRequest, getToken } from "@/lib/auth";
+import CodeEditor from "@/components/CodeEditor";
+import { apiRequest, getStoredUser, getToken, updateStoredUser } from "@/lib/auth";
 
 const DIFFICULTY_BADGE = {
   Easy: "border-success/40 bg-success/15 text-success",
@@ -80,10 +81,16 @@ function WorkspaceContent() {
   const [leftTab, setLeftTab] = useState("description"); // "description" | "ai"
   const [hintsOpen, setHintsOpen] = useState(false);
 
-  // AI analysis state
+  // AI analysis & assistant state
   const [analysis, setAnalysis] = useState(null);
   const [analysisLoading, setAnalysisLoading] = useState(false);
   const [analysisError, setAnalysisError] = useState("");
+  const [aiHint, setAiHint] = useState(null);
+  const [hintStep, setHintStep] = useState(1);
+  const [aiExplain, setAiExplain] = useState(null);
+  const [aiDebug, setAiDebug] = useState(null);
+  const [aiTestCases, setAiTestCases] = useState([]);
+  const [lastAiAction, setLastAiAction] = useState("review");
 
   // Past submissions of the logged-in user (left "Submissions" tab)
   const [submissions, setSubmissions] = useState([]);
@@ -110,6 +117,8 @@ function WorkspaceContent() {
   const lineGutterRef = useRef(null);
   const runRef = useRef(null);
   const submitRef = useRef(null);
+  const draftTimerRef = useRef(null);
+  const languageInitRef = useRef(false);
 
   // Optional Focus Mode state
   const [focusMode, setFocusMode] = useState(false);
@@ -144,9 +153,45 @@ function WorkspaceContent() {
 
       const token = getToken();
       if (token) {
-        const savedData = await apiRequest("/api/problems/saved", { token }).catch(() => null);
+        const [savedData, editorState] = await Promise.all([
+          apiRequest("/api/problems/saved", { token }).catch(() => null),
+          apiRequest(`/api/problems/${encodeURIComponent(wantedSlug)}/editor-state`, { token }).catch(() => null),
+        ]);
         if (savedData && Array.isArray(savedData.problems)) {
           setSavedSlugs(savedData.problems.map((item) => item.slug));
+        }
+
+        const storedUser = getStoredUser();
+        const uid = storedUser?.id || "anon";
+        if (!languageInitRef.current) {
+          const pref = editorState?.preferredLanguage || storedUser?.preferredLanguage;
+          if (pref && LANGUAGES.some((l) => l.id === pref)) {
+            setLanguage(pref);
+          }
+          languageInitRef.current = true;
+        }
+
+        const restored = {};
+        for (const langObj of LANGUAGES) {
+          const lid = langObj.id;
+          let localDraft = null;
+          try {
+            localDraft = window.localStorage.getItem(`codearena_draft:${uid}:${detailData.problem.slug}:${lid}`);
+          } catch {
+            localDraft = null;
+          }
+          const serverCode =
+            editorState?.draftsByLang?.[lid] ??
+            editorState?.latestSubmissionsByLang?.[lid] ??
+            null;
+          if (typeof localDraft === "string") {
+            restored[`${detailData.problem.slug}:${lid}`] = localDraft;
+          } else if (typeof serverCode === "string") {
+            restored[`${detailData.problem.slug}:${lid}`] = serverCode;
+          }
+        }
+        if (Object.keys(restored).length > 0) {
+          setCodeByKey((prev) => ({ ...prev, ...restored }));
         }
       }
     } catch (err) {
@@ -232,6 +277,11 @@ function WorkspaceContent() {
   useEffect(() => {
     setAnalysis(null);
     setAnalysisError("");
+    setAiHint(null);
+    setHintStep(1);
+    setAiExplain(null);
+    setAiDebug(null);
+    setAiTestCases([]);
     setLeftTab("description");
     setHintsOpen(false);
     setActiveCaseIndex(0);
@@ -266,11 +316,23 @@ function WorkspaceContent() {
     };
   }, []);
 
-  // Optional Focus Mode listeners: tab switches & window focus loss
+  // Optional Focus Mode listeners: tab switches, window focus loss, and fullscreen exit
+  useEffect(() => {
+    if (contestParam) {
+      setFocusMode(true);
+    }
+    return () => {
+      if (contestParam && document.fullscreenElement && document.exitFullscreen) {
+        document.exitFullscreen().catch(() => {});
+      }
+    };
+  }, [contestParam]);
+
   useEffect(() => {
     if (!focusMode) return;
 
     const handleAway = (reason) => {
+      console.warn("[FocusMode]", new Date().toISOString(), reason);
       if (!wasAwayRef.current) {
         wasAwayRef.current = true;
         setFocusWarnings((count) => count + 1);
@@ -300,11 +362,21 @@ function WorkspaceContent() {
       handleReturn();
     };
 
+    const handleFullscreenChange = () => {
+      if (!document.fullscreenElement) {
+        handleAway("Fullscreen exited during active session.");
+      } else {
+        wasAwayRef.current = false;
+      }
+    };
+
     document.addEventListener("visibilitychange", handleVisibilityChange);
+    document.addEventListener("fullscreenchange", handleFullscreenChange);
     window.addEventListener("blur", handleWindowBlur);
     window.addEventListener("focus", handleWindowFocus);
     return () => {
       document.removeEventListener("visibilitychange", handleVisibilityChange);
+      document.removeEventListener("fullscreenchange", handleFullscreenChange);
       window.removeEventListener("blur", handleWindowBlur);
       window.removeEventListener("focus", handleWindowFocus);
     };
@@ -421,6 +493,41 @@ function WorkspaceContent() {
 
   function handleCodeChange(value) {
     setCodeByKey((prev) => ({ ...prev, [editorKey]: value }));
+    const storedUser = getStoredUser();
+    const uid = storedUser?.id || "anon";
+    try {
+      window.localStorage.setItem(`codearena_draft:${uid}:${problem.slug}:${language}`, value);
+    } catch {
+      // Ignore storage errors
+    }
+
+    const token = getToken();
+    if (!token) return;
+    if (draftTimerRef.current) clearTimeout(draftTimerRef.current);
+    const slugSnapshot = problem.slug;
+    const langSnapshot = language;
+    draftTimerRef.current = setTimeout(() => {
+      apiRequest(`/api/problems/${encodeURIComponent(slugSnapshot)}/draft`, {
+        method: "PUT",
+        body: { language: langSnapshot, code: value },
+        token,
+      }).catch(() => {});
+    }, 500);
+  }
+
+  function handleLanguageSelect(nextLang) {
+    setLanguage(nextLang);
+    const token = getToken();
+    if (!token) return;
+    apiRequest("/api/auth/language", {
+      method: "PUT",
+      body: { language: nextLang },
+      token,
+    })
+      .then((res) => {
+        if (res?.user) updateStoredUser(res.user);
+      })
+      .catch(() => {});
   }
 
   function handleEditorKeyDown(event) {
@@ -645,6 +752,21 @@ function WorkspaceContent() {
       const pointsEarned = Number(data.pointsEarned) || 0;
 
       let message = "Submission saved to the database.";
+      const storedUser = getStoredUser();
+      const uid = storedUser?.id || "anon";
+      try {
+        window.localStorage.setItem(`codearena_draft:${uid}:${problem.slug}:${language}`, currentCode);
+      } catch {
+        // Ignore storage errors
+      }
+      if (data.stats && storedUser) {
+        updateStoredUser({
+          ...storedUser,
+          xp: data.stats.xp,
+          level: data.stats.level,
+          preferredLanguage: language,
+        });
+      }
       if (contestParam) {
         if (pointsEarned > 0) {
           message += ` +${pointsEarned} contest points earned.`;
@@ -703,7 +825,12 @@ function WorkspaceContent() {
   }
 
   async function handleRetryAnalysis() {
+    if (lastAiAction === "hint") return handleAiHint(hintStep);
+    if (lastAiAction === "explain") return handleAiExplain();
+    if (lastAiAction === "debug") return handleAiDebug();
+    if (lastAiAction === "test-cases") return handleAiTestCases();
     if (!currentCode.trim()) return;
+    setLastAiAction("review");
     setAnalysisLoading(true);
     setAnalysisError("");
     try {
@@ -714,9 +841,142 @@ function WorkspaceContent() {
         if (!executionResult.accepted) result.verdict = executionResult.verdict;
       }
       setAnalysis(result);
-    } catch {
+    } catch (err) {
       setAnalysis(null);
-      setAnalysisError("AI analysis unavailable");
+      setAnalysisError(err.message || "AI analysis unavailable");
+    } finally {
+      setAnalysisLoading(false);
+    }
+  }
+
+  async function handleAiHint(stepToFetch = 1) {
+    const token = getToken();
+    if (!token) {
+      setAnalysisError("Please log in to use AI Hint.");
+      return;
+    }
+    setLastAiAction("hint");
+    setHintStep(stepToFetch);
+    setAnalysisLoading(true);
+    setAnalysisError("");
+    setLeftTab("ai");
+    try {
+      const data = await apiRequest(
+        `/api/problems/${encodeURIComponent(problem.slug)}/ai/hint`,
+        {
+          method: "POST",
+          body: { code: currentCode, language, step: stepToFetch, contestId: contestParam || undefined },
+          token,
+        }
+      );
+      setAiHint(data.hint);
+    } catch (err) {
+      setAnalysisError(err.message || "Could not load AI Hint.");
+    } finally {
+      setAnalysisLoading(false);
+    }
+  }
+
+  async function handleAiExplain() {
+    const token = getToken();
+    if (!token) {
+      setAnalysisError("Please log in to use Explain Code.");
+      return;
+    }
+    if (!currentCode.trim()) {
+      setAnalysisError("Write some code first, then click Explain Code.");
+      return;
+    }
+    setLastAiAction("explain");
+    setAnalysisLoading(true);
+    setAnalysisError("");
+    setLeftTab("ai");
+    try {
+      const data = await apiRequest(
+        `/api/problems/${encodeURIComponent(problem.slug)}/ai/explain`,
+        {
+          method: "POST",
+          body: { code: currentCode, language, contestId: contestParam || undefined },
+          token,
+        }
+      );
+      setAiExplain(data.explanation);
+    } catch (err) {
+      setAnalysisError(err.message || "Could not explain your code.");
+    } finally {
+      setAnalysisLoading(false);
+    }
+  }
+
+  async function handleAiDebug() {
+    const token = getToken();
+    if (!token) {
+      setAnalysisError("Please log in to use AI Debug.");
+      return;
+    }
+    if (!currentCode.trim()) {
+      setAnalysisError("Write some code first, then click Debug.");
+      return;
+    }
+    setLastAiAction("debug");
+    setAnalysisLoading(true);
+    setAnalysisError("");
+    setLeftTab("ai");
+
+    const j = executionResult?.judge || null;
+    const judgeError = executionResult
+      ? {
+          verdict: executionResult.verdict,
+          reason: executionResult.reason,
+          compileMessage: j?.compileMessage || "",
+          runtimeMessage: j?.runtimeMessage || "",
+          failedTest: j?.failedTest || executionResult.results?.find((r) => !r.passed) || null,
+        }
+      : null;
+
+    try {
+      const data = await apiRequest(
+        `/api/problems/${encodeURIComponent(problem.slug)}/ai/debug`,
+        {
+          method: "POST",
+          body: { code: currentCode, language, judgeError, contestId: contestParam || undefined },
+          token,
+        }
+      );
+      setAiDebug(data.debug);
+    } catch (err) {
+      setAnalysisError(err.message || "Could not debug your code.");
+    } finally {
+      setAnalysisLoading(false);
+    }
+  }
+
+  async function handleAiTestCases() {
+    const token = getToken();
+    if (!token) {
+      setAnalysisError("Please log in to generate test cases.");
+      return;
+    }
+    setLastAiAction("test-cases");
+    setAnalysisLoading(true);
+    setAnalysisError("");
+    try {
+      const data = await apiRequest(
+        `/api/problems/${encodeURIComponent(problem.slug)}/ai/test-cases`,
+        {
+          method: "POST",
+          body: { contestId: contestParam || undefined },
+          token,
+        }
+      );
+      const list = Array.isArray(data.testCases) ? data.testCases : [];
+      setAiTestCases(list);
+      if (list.length > 0) {
+        setCustomInput(list[0].input);
+        setBottomTab("custom");
+      }
+    } catch (err) {
+      setAnalysisError(err.message || "Could not generate test cases.");
     } finally {
       setAnalysisLoading(false);
     }
@@ -821,7 +1081,7 @@ function WorkspaceContent() {
 
           <select
             value={language}
-            onChange={(event) => setLanguage(event.target.value)}
+            onChange={(event) => handleLanguageSelect(event.target.value)}
             aria-label="Select programming language"
             className="h-8 rounded-lg border border-border bg-surface-secondary px-2.5 text-xs font-medium text-foreground focus:border-primary focus:outline-none"
           >
@@ -868,13 +1128,25 @@ function WorkspaceContent() {
                 </strong>{" "}
                 {warningBanner}
               </span>
-              <button
-                type="button"
-                onClick={() => setWarningBanner("")}
-                className="font-semibold text-foreground hover:underline"
-              >
-                Dismiss
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    document.documentElement?.requestFullscreen?.().catch(() => {});
+                    setWarningBanner("");
+                  }}
+                  className="rounded-md border border-[#FB7185]/60 bg-surface px-2.5 py-1 text-[11px] font-semibold text-foreground hover:border-primary"
+                >
+                  Return to fullscreen
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setWarningBanner("")}
+                  className="font-semibold text-foreground hover:underline"
+                >
+                  Dismiss
+                </button>
+              </div>
             </div>
           )}
           {fullscreenNote && (
@@ -1050,21 +1322,67 @@ function WorkspaceContent() {
             </>
           )}
 
-          {/* AI Code Analysis (runs automatically on Run / Submit) */}
+          {/* AI Code Analysis & Assistant */}
           {leftTab === "ai" && (
-            <div className="space-y-2.5">
+            <div className="space-y-3">
             <h3 className="text-xs font-bold uppercase tracking-wider text-[#B4A9FA]">
-              AI Code Analysis
+              AI Assistant
             </h3>
 
             <p className="text-[11px] text-text-muted">
-              Click Submit to check your code. You get Accepted or Not Accepted,
-              time complexity, space complexity, and how effective your code is.
+              Get step-by-step hints, code explanations, Judge0 error debugging,
+              or generated custom inputs. AI is disabled during live contests and battles.
             </p>
+
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                disabled={analysisLoading || Boolean(contestParam || battleParam || roomParam)}
+                onClick={() => {
+                  setLastAiAction("review");
+                  handleRetryAnalysis();
+                }}
+                className="rounded-lg border border-border bg-surface-secondary px-2.5 py-1.5 text-[11px] font-semibold text-foreground hover:border-primary disabled:opacity-50"
+              >
+                AI Review
+              </button>
+              <button
+                type="button"
+                disabled={analysisLoading || Boolean(contestParam || battleParam || roomParam)}
+                onClick={() => handleAiHint(1)}
+                className="rounded-lg border border-secondary/50 bg-secondary/15 px-2.5 py-1.5 text-[11px] font-semibold text-secondary hover:bg-secondary/25 disabled:opacity-50"
+              >
+                Hint
+              </button>
+              <button
+                type="button"
+                disabled={analysisLoading || Boolean(contestParam || battleParam || roomParam)}
+                onClick={handleAiExplain}
+                className="rounded-lg border border-[#8B7CF6]/50 bg-[#8B7CF6]/15 px-2.5 py-1.5 text-[11px] font-semibold text-[#C4BBFF] hover:bg-[#8B7CF6]/25 disabled:opacity-50"
+              >
+                Explain Code
+              </button>
+              <button
+                type="button"
+                disabled={analysisLoading || Boolean(contestParam || battleParam || roomParam)}
+                onClick={handleAiDebug}
+                className="rounded-lg border border-[#FB7185]/50 bg-[#FB7185]/15 px-2.5 py-1.5 text-[11px] font-semibold text-[#FB7185] hover:bg-[#FB7185]/25 disabled:opacity-50"
+              >
+                Debug
+              </button>
+              <button
+                type="button"
+                disabled={analysisLoading || Boolean(contestParam || battleParam || roomParam)}
+                onClick={handleAiTestCases}
+                className="rounded-lg border border-success/50 bg-success/15 px-2.5 py-1.5 text-[11px] font-semibold text-success hover:bg-success/25 disabled:opacity-50"
+              >
+                Generate Test Cases
+              </button>
+            </div>
 
             {analysisLoading && (
               <p className="rounded-xl border border-[#8B7CF6]/40 bg-surface-secondary p-3 text-xs text-[#C4BBFF]">
-                Checking your code...
+                Working on your AI request...
               </p>
             )}
 
@@ -1175,6 +1493,79 @@ function WorkspaceContent() {
                     </ul>
                   </div>
                 )}
+              </div>
+            )}
+
+            {aiHint && (
+              <div className="space-y-2 rounded-xl border border-secondary/40 bg-surface-secondary p-3.5 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="font-bold text-secondary">
+                    Step {aiHint.step} / 3 · {aiHint.title}
+                  </p>
+                  {aiHint.step < 3 && (
+                    <button
+                      type="button"
+                      disabled={analysisLoading}
+                      onClick={() => handleAiHint(aiHint.step + 1)}
+                      className="rounded-lg border border-secondary/50 bg-surface px-2.5 py-1 text-[11px] font-semibold text-secondary hover:bg-secondary/15"
+                    >
+                      Next Hint →
+                    </button>
+                  )}
+                </div>
+                <p className="text-foreground">{aiHint.guidance}</p>
+                <p className="text-[11px] italic text-text-muted">{aiHint.nextQuestion}</p>
+              </div>
+            )}
+
+            {aiExplain && (
+              <div className="space-y-2 rounded-xl border border-[#8B7CF6]/40 bg-surface-secondary p-3.5 text-xs">
+                <p className="font-bold text-[#C4BBFF]">Code Explanation</p>
+                <p className="text-foreground">{aiExplain.overview}</p>
+                {aiExplain.stepByStep?.length > 0 && (
+                  <ul className="list-disc space-y-1 pl-4 text-text-muted">
+                    {aiExplain.stepByStep.map((line, i) => (
+                      <li key={i}>{line}</li>
+                    ))}
+                  </ul>
+                )}
+                <p className="font-mono text-[11px] text-secondary">{aiExplain.complexity}</p>
+                {aiExplain.keyTakeaway && (
+                  <p className="text-[11px] text-text-muted">{aiExplain.keyTakeaway}</p>
+                )}
+              </div>
+            )}
+
+            {aiDebug && (
+              <div className="space-y-2 rounded-xl border border-[#FB7185]/45 bg-surface-secondary p-3.5 text-xs">
+                <p className="font-bold text-[#FB7185]">AI Debug</p>
+                <p className="text-foreground"><strong>Root cause:</strong> {aiDebug.rootCause}</p>
+                <p className="text-text-muted"><strong>Where it fails:</strong> {aiDebug.whereItFails}</p>
+                <p className="text-success"><strong>Suggestion:</strong> {aiDebug.fixSuggestion}</p>
+              </div>
+            )}
+
+            {aiTestCases.length > 0 && (
+              <div className="space-y-2 rounded-xl border border-success/40 bg-surface-secondary p-3.5 text-xs">
+                <p className="font-bold text-success">
+                  Generated Test Inputs (click one to load into Custom Input, then click Run)
+                </p>
+                <div className="space-y-1.5">
+                  {aiTestCases.map((tc, idx) => (
+                    <button
+                      key={idx}
+                      type="button"
+                      onClick={() => {
+                        setCustomInput(tc.input);
+                        setBottomTab("custom");
+                      }}
+                      className="block w-full rounded-lg border border-border bg-background/70 p-2 text-left hover:border-success"
+                    >
+                      <span className="font-semibold text-foreground">{tc.label}</span>
+                      <pre className="mt-0.5 truncate font-mono text-[11px] text-text-muted">{tc.input}</pre>
+                    </button>
+                  ))}
+                </div>
               </div>
             )}
             </div>
@@ -1331,65 +1722,15 @@ function WorkspaceContent() {
         {/* C & D. Right Column — Code Editor + Bottom Test Results */}
         <div className="flex min-w-0 flex-1 flex-col gap-3">
           {/* C. Code Editor */}
-          <section
-            aria-label="Code editor"
-            className="flex min-h-[380px] flex-1 flex-col overflow-hidden rounded-2xl border border-border bg-surface"
-          >
-            {/* Editor toolbar */}
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-surface-secondary/60 px-4 py-2 text-xs">
-              <div className="flex items-center gap-2">
-                <span className="font-mono font-semibold text-foreground">
-                  {activeLanguageMeta.fileExt}
-                </span>
-                <span className="rounded border border-border bg-background px-1.5 py-0.5 text-[10px] text-text-muted">
-                  {activeLanguageMeta.label}
-                </span>
-              </div>
-
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={handleCopyCode}
-                  className="rounded-lg border border-border bg-surface px-2.5 py-1 text-[11px] font-semibold text-text-muted transition-colors hover:border-success/50 hover:text-success"
-                >
-                  {copied ? "Copied ✓" : "Copy Code"}
-                </button>
-                <button
-                  type="button"
-                  onClick={handleResetCode}
-                  className="rounded-lg border border-border bg-surface px-2.5 py-1 text-[11px] font-semibold text-text-muted transition-colors hover:border-primary/50 hover:text-primary"
-                >
-                  Reset Code
-                </button>
-              </div>
-            </div>
-
-            {/* Line numbers + Spacious Editor Textarea */}
-            <div className="flex flex-1 overflow-hidden bg-[#120e22] font-mono text-[13px] leading-6">
-              <div
-                ref={lineGutterRef}
-                aria-hidden="true"
-                className="w-11 shrink-0 overflow-hidden border-r border-border/60 bg-[#17122b] py-3 pr-2.5 text-right text-text-muted/50 select-none"
-              >
-                {Array.from({ length: lineCount }, (_, idx) => (
-                  <div key={idx}>{idx + 1}</div>
-                ))}
-              </div>
-
-              <textarea
-                value={currentCode}
-                onChange={(event) => handleCodeChange(event.target.value)}
-                onKeyDown={handleEditorKeyDown}
-                onScroll={handleEditorScroll}
-                spellCheck={false}
-                autoCapitalize="off"
-                autoComplete="off"
-                autoCorrect="off"
-                aria-label="Code editor input"
-                className="min-h-[340px] w-full flex-1 resize-none bg-transparent p-3 text-foreground focus:outline-none"
-              />
-            </div>
-          </section>
+          <CodeEditor
+            fileExt={activeLanguageMeta.fileExt}
+            languageLabel={activeLanguageMeta.label}
+            code={currentCode}
+            onChange={handleCodeChange}
+            onCopy={handleCopyCode}
+            onReset={handleResetCode}
+            copied={copied}
+          />
 
           {/* D. Bottom Panel — Test Results */}
           <section
@@ -1476,12 +1817,22 @@ function WorkspaceContent() {
               {/* Tab 2: Custom Test Case */}
               {bottomTab === "custom" && (
                 <div className="space-y-2">
-                  <label
-                    htmlFor="custom-test-input"
-                    className="block text-xs font-semibold text-foreground"
-                  >
-                    Custom Test Input
-                  </label>
+                  <div className="flex items-center justify-between gap-2">
+                    <label
+                      htmlFor="custom-test-input"
+                      className="block text-xs font-semibold text-foreground"
+                    >
+                      Custom Test Input
+                    </label>
+                    <button
+                      type="button"
+                      disabled={analysisLoading || Boolean(contestParam || battleParam || roomParam)}
+                      onClick={handleAiTestCases}
+                      className="rounded-lg border border-success/50 bg-success/15 px-2.5 py-1 text-[11px] font-semibold text-success hover:bg-success/25 disabled:opacity-50"
+                    >
+                      {analysisLoading && lastAiAction === "test-cases" ? "Generating..." : "Generate Test Cases"}
+                    </button>
+                  </div>
                   <textarea
                     id="custom-test-input"
                     rows={3}

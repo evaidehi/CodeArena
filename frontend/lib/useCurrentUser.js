@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import {
   apiRequest,
   clearAuth,
@@ -22,48 +22,53 @@ export function useCurrentUser() {
   const storedUser = useSyncExternalStore(subscribeAuth, getStoredUser, () => null);
   const [user, setUser] = useState(null);
   const [stats, setStats] = useState(null);
+  const [recentSubmissions, setRecentSubmissions] = useState([]);
+  const [contestHistory, setContestHistory] = useState([]);
   const [loading, setLoading] = useState(false);
+
+  const refreshUser = useCallback(async () => {
+    const token = getToken();
+    if (!token) return;
+
+    setLoading(true);
+    try {
+      const data = await apiRequest("/api/auth/me", { token });
+      setUser(data.user || null);
+      setStats(data.stats || null);
+      setRecentSubmissions(
+        Array.isArray(data.recentSubmissions) ? data.recentSubmissions : []
+      );
+      setContestHistory(
+        Array.isArray(data.contestHistory) ? data.contestHistory : []
+      );
+    } catch (error) {
+      if (/logged in|token|expired|invalid|user not found/i.test(error.message)) {
+        clearAuth();
+      }
+    } finally {
+      setLoading(false);
+    }
+  }, []);
 
   useEffect(() => {
     if (!isLoggedIn) {
       setUser(null);
       setStats(null);
+      setRecentSubmissions([]);
+      setContestHistory([]);
       return;
     }
 
-    const token = getToken();
-    if (!token) return;
-
-    let cancelled = false;
-    setLoading(true);
-
-    apiRequest("/api/auth/me", { token })
-      .then((data) => {
-        if (!cancelled) {
-          setUser(data.user);
-          setStats(data.stats || null);
-        }
-      })
-      .catch((error) => {
-        if (cancelled) return;
-        // Token is bad or expired: clear the login so the user can log in again.
-        if (/logged in|token|expired|invalid/i.test(error.message)) {
-          clearAuth();
-        }
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [isLoggedIn]);
+    refreshUser();
+  }, [isLoggedIn, refreshUser]);
 
   return {
     isLoggedIn,
     user: user || (isLoggedIn ? storedUser : null),
     stats: isLoggedIn ? stats : null,
+    recentSubmissions: isLoggedIn ? recentSubmissions : [],
+    contestHistory: isLoggedIn ? contestHistory : [],
     loading,
+    refreshUser,
   };
 }

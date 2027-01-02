@@ -189,6 +189,20 @@ export default function CommunityPage() {
     }
   }
 
+  async function handleReportPost(postId) {
+    const token = getToken();
+    if (!token) return;
+    try {
+      await apiRequest(`/api/community/posts/${postId}/report`, {
+        method: "POST",
+        body: { reason: "Reported by community member" },
+        token,
+      });
+    } catch {
+      // Ignore transient report error
+    }
+  }
+
   async function handleToggleLike(postId) {
     const token = getToken();
     if (!token) return;
@@ -572,6 +586,15 @@ export default function CommunityPage() {
                                 className="rounded-md border border-[#FB7185]/40 bg-[#FB7185]/10 px-2 py-0.5 text-[11px] font-semibold text-[#FB7185] hover:bg-[#FB7185]/20"
                               >
                                 Delete
+                              </button>
+                            )}
+                            {!post.isOwner && (
+                              <button
+                                type="button"
+                                onClick={() => handleReportPost(post.id)}
+                                className="rounded-md border border-border bg-surface-secondary px-2 py-0.5 text-[11px] font-semibold text-text-muted hover:text-[#FB7185]"
+                              >
+                                Report
                               </button>
                             )}
                           </div>

@@ -216,11 +216,32 @@ async function addComment({ postId, userId, content }) {
     };
 }
 
+async function reportContent({ reporterId, targetType, targetId, reason }) {
+    const table = targetType === "post" ? "community_posts" : "community_comments";
+    const exists = await pool.query(`SELECT id FROM ${table} WHERE id = $1 LIMIT 1`, [targetId]);
+    if (exists.rows.length === 0) {
+        const err = new Error(`${targetType === "post" ? "Post" : "Comment"} not found.`);
+        err.code = "NOT_FOUND";
+        throw err;
+    }
+
+    await pool.query(
+        `INSERT INTO community_reports (reporter_id, target_type, target_id, reason, status)
+         VALUES ($1, $2, $3, $4, 'Pending')
+         ON CONFLICT (reporter_id, target_type, target_id)
+         DO UPDATE SET reason = EXCLUDED.reason, status = 'Pending'`,
+        [reporterId, targetType, targetId, reason]
+    );
+
+    return { reported: true };
+}
+
 module.exports = {
     ALLOWED_CATEGORIES,
     listPosts,
     createPost,
     deletePost,
     toggleLike,
-    addComment
+    addComment,
+    reportContent
 };

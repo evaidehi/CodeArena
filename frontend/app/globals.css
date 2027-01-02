@@ -10,7 +10,24 @@
   --success: #2DD4BF;
   --foreground: #FFFFFF;
   --text-muted: #B8B0D8;
+  --editor-bg: #120e22;
+  --editor-gutter: #17122b;
   color-scheme: dark;
+}
+
+:root[data-theme="light"] {
+  --background: #F4F5FA;
+  --surface: #FFFFFF;
+  --surface-secondary: #ECEDF7;
+  --border: #D5D8EB;
+  --primary: #E06D1B;
+  --secondary: #9A6B00;
+  --success: #0F9F8E;
+  --foreground: #18142C;
+  --text-muted: #5B5775;
+  --editor-bg: #FAFAFE;
+  --editor-gutter: #F0F1F8;
+  color-scheme: light;
 }
 
 @theme inline {
@@ -23,6 +40,8 @@
   --color-success: var(--success);
   --color-foreground: var(--foreground);
   --color-text-muted: var(--text-muted);
+  --color-editor-bg: var(--editor-bg);
+  --color-editor-gutter: var(--editor-gutter);
   --font-sans: var(--font-geist-sans);
   --font-mono: var(--font-geist-mono);
   --font-brand: var(--font-space-grotesk);
@@ -36,4 +55,10 @@ body {
   background-attachment: fixed;
   color: var(--foreground);
   font-family: var(--font-sans), Arial, Helvetica, sans-serif;
+}
+
+:root[data-theme="light"] body {
+  background-image:
+    radial-gradient(ellipse 60% 45% at 50% 0%, rgba(139, 124, 246, 0.12), transparent 70%),
+    radial-gradient(ellipse 40% 35% at 92% 8%, rgba(224, 109, 27, 0.08), transparent 70%);
 }

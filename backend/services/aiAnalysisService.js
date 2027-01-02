@@ -129,6 +129,9 @@ async function analyzeCode({ problem, code, language }) {
 
     if (!response.ok) {
         const body = await response.text().catch(() => "");
+        if (response.status === 429) {
+            throw makeError("QUOTA", "AI quota limit reached. Please wait a moment and try again.");
+        }
         throw makeError("UPSTREAM", `Gemini returned ${response.status}: ${body.slice(0, 200)}`);
     }
 
@@ -159,4 +162,241 @@ async function analyzeCode({ problem, code, language }) {
     };
 }
 
-module.exports = { analyzeCode };
+async function callGeminiJson({ prompt, schema, temperature = 0.2 }) {
+    const apiKey = process.env.GEMINI_API_KEY;
+    if (!apiKey) {
+        throw makeError("MISSING_KEY", "GEMINI_API_KEY is not set");
+    }
+
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 30000);
+
+    let response;
+    try {
+        response = await fetch(url, {
+            method: "POST",
+            headers: {
+                "Content-Type": "application/json",
+                "x-goog-api-key": apiKey
+            },
+            body: JSON.stringify({
+                contents: [{ role: "user", parts: [{ text: prompt }] }],
+                generationConfig: {
+                    temperature,
+                    responseMimeType: "application/json",
+                    responseSchema: schema
+                }
+            }),
+            signal: controller.signal
+        });
+    } catch (error) {
+        throw makeError("UPSTREAM", error.name === "AbortError" ? "Gemini request timed out" : "Gemini request failed");
+    } finally {
+        clearTimeout(timer);
+    }
+
+    if (!response.ok) {
+        const body = await response.text().catch(() => "");
+        if (response.status === 429) {
+            throw makeError("QUOTA", "AI quota limit reached. Please wait a moment and try again.");
+        }
+        throw makeError("UPSTREAM", `Gemini returned ${response.status}: ${body.slice(0, 200)}`);
+    }
+
+    const data = await response.json().catch(() => null);
+    const text = (data?.candidates?.[0]?.content?.parts || [])
+        .map((part) => part.text || "")
+        .join("");
+
+    try {
+        return JSON.parse(text);
+    } catch {
+        throw makeError("UPSTREAM", "Gemini returned an unreadable answer");
+    }
+}
+
+const HINT_SCHEMA = {
+    type: "OBJECT",
+    properties: {
+        title: { type: "STRING" },
+        guidance: { type: "STRING" },
+        nextQuestion: { type: "STRING" }
+    },
+    required: ["title", "guidance", "nextQuestion"]
+};
+
+async function getStepByStepHint({ problem, code, language, step = 1 }) {
+    const safeStep = Math.min(3, Math.max(1, Number(step) || 1));
+    const stepFocus =
+        safeStep === 1
+            ? "Step 1: Problem intuition and brute-force idea only."
+            : safeStep === 2
+              ? "Step 2: Optimal data structure or algorithm pattern."
+              : "Step 3: Edge cases and time/space complexity check.";
+
+    const prompt = [
+        "You are a coding tutor on CodeArena giving a step-by-step hint.",
+        `Problem: ${problem.title} (${problem.difficulty})`,
+        `Description: ${problem.description}`,
+        problem.constraints ? `Constraints: ${problem.constraints}` : "",
+        `Language: ${LANGUAGE_NAMES[language] || language}`,
+        code && code.trim() ? `Student's current attempt:\n\`\`\`\n${code}\n\`\`\`` : "",
+        "",
+        `Current focus: ${stepFocus}`,
+        "STRICT RULES:",
+        "- NEVER provide the full solution or complete working code.",
+        "- Keep guidance to 2-3 short sentences.",
+        "- End with one short thinking question in nextQuestion."
+    ].filter(Boolean).join("\n");
+
+    const parsed = await callGeminiJson({ prompt, schema: HINT_SCHEMA, temperature: 0.3 });
+    return {
+        step: safeStep,
+        title: cleanText(parsed.title, `Hint Step ${safeStep}`, 80),
+        guidance: cleanText(parsed.guidance, "Think about how to break the problem into smaller steps.", 600),
+        nextQuestion: cleanText(parsed.nextQuestion, "What edge case should you check first?", 250)
+    };
+}
+
+const EXPLAIN_SCHEMA = {
+    type: "OBJECT",
+    properties: {
+        overview: { type: "STRING" },
+        stepByStep: { type: "ARRAY", items: { type: "STRING" } },
+        complexity: { type: "STRING" },
+        keyTakeaway: { type: "STRING" }
+    },
+    required: ["overview", "stepByStep", "complexity", "keyTakeaway"]
+};
+
+async function explainUserCode({ problem, code, language }) {
+    const prompt = [
+        "You are a coding mentor on CodeArena explaining a student's code clearly.",
+        `Problem: ${problem.title} (${problem.difficulty})`,
+        `Language: ${LANGUAGE_NAMES[language] || language}`,
+        "Student code:",
+        "```",
+        code,
+        "```",
+        "",
+        "Explain what the code currently does in simple English.",
+        "- overview: 1-2 sentences summarizing what the code does.",
+        "- stepByStep: 2-5 short bullet points walking through the logic in order.",
+        "- complexity: short Big-O time & space summary of this code.",
+        "- keyTakeaway: 1 short sentence about its main strength or caveat."
+    ].join("\n");
+
+    const parsed = await callGeminiJson({ prompt, schema: EXPLAIN_SCHEMA, temperature: 0.2 });
+    return {
+        overview: cleanText(parsed.overview, "Explanation ready.", 500),
+        stepByStep: cleanList(parsed.stepByStep, 5),
+        complexity: cleanText(parsed.complexity, "Not clear", 120),
+        keyTakeaway: cleanText(parsed.keyTakeaway, "", 300)
+    };
+}
+
+const DEBUG_SCHEMA = {
+    type: "OBJECT",
+    properties: {
+        rootCause: { type: "STRING" },
+        whereItFails: { type: "STRING" },
+        fixSuggestion: { type: "STRING" }
+    },
+    required: ["rootCause", "whereItFails", "fixSuggestion"]
+};
+
+async function debugUserCode({ problem, code, language, judgeError }) {
+    const errorLines = [];
+    if (judgeError && typeof judgeError === "object") {
+        if (judgeError.verdict) errorLines.push(`Judge0 Verdict: ${judgeError.verdict}`);
+        if (judgeError.reason) errorLines.push(`Reason: ${judgeError.reason}`);
+        if (judgeError.compileMessage) errorLines.push(`Compiler Output: ${String(judgeError.compileMessage).slice(0, 800)}`);
+        if (judgeError.runtimeMessage) errorLines.push(`Runtime Error: ${String(judgeError.runtimeMessage).slice(0, 800)}`);
+        if (judgeError.failedTest && !judgeError.failedTest.isHidden) {
+            const ft = judgeError.failedTest;
+            errorLines.push(`Failed Visible Test #${ft.testNumber || 1}:`);
+            if (ft.input !== undefined) errorLines.push(`Input: ${String(ft.input).slice(0, 300)}`);
+            if (ft.expected !== undefined) errorLines.push(`Expected: ${String(ft.expected).slice(0, 300)}`);
+            if (ft.got !== undefined) errorLines.push(`Your Output: ${String(ft.got).slice(0, 300)}`);
+            if (ft.error) errorLines.push(`Error: ${String(ft.error).slice(0, 300)}`);
+        }
+    }
+
+    const prompt = [
+        "You are a debugging assistant on CodeArena.",
+        `Problem: ${problem.title} (${problem.difficulty})`,
+        `Description: ${problem.description}`,
+        `Language: ${LANGUAGE_NAMES[language] || language}`,
+        "Student code:",
+        "```",
+        code,
+        "```",
+        errorLines.length > 0 ? `\nReal Judge0 failure details:\n${errorLines.join("\n")}` : "\nNo Judge0 error attached; inspect the code for likely bugs.",
+        "",
+        "Rules:",
+        "- Explain the root cause based on the Judge0 error/failed test above.",
+        "- Do NOT paste a full replacement solution.",
+        "- Keep each field concise (1-3 sentences)."
+    ].join("\n");
+
+    const parsed = await callGeminiJson({ prompt, schema: DEBUG_SCHEMA, temperature: 0.2 });
+    return {
+        rootCause: cleanText(parsed.rootCause, "Check how your code handles the failing input.", 500),
+        whereItFails: cleanText(parsed.whereItFails, "Review boundary conditions and return values.", 500),
+        fixSuggestion: cleanText(parsed.fixSuggestion, "Trace your code step-by-step on the failing test.", 500)
+    };
+}
+
+const TEST_CASE_SCHEMA = {
+    type: "OBJECT",
+    properties: {
+        testCases: {
+            type: "ARRAY",
+            items: {
+                type: "OBJECT",
+                properties: {
+                    label: { type: "STRING" },
+                    input: { type: "STRING" }
+                },
+                required: ["label", "input"]
+            }
+        }
+    },
+    required: ["testCases"]
+};
+
+async function generateTestCases({ problem }) {
+    const prompt = [
+        "Generate 3 useful test case INPUTS (edge cases or tricky cases) for this coding problem.",
+        `Problem: ${problem.title} (${problem.difficulty})`,
+        `Description: ${problem.description}`,
+        problem.inputFormat ? `Input Format: ${problem.inputFormat}` : "",
+        problem.constraints ? `Constraints: ${problem.constraints}` : "",
+        "",
+        "STRICT RULES:",
+        "- Generate ONLY the raw stdin input strings matching the exact Input Format.",
+        "- Do NOT include expected outputs or explanations in the input string.",
+        "- Keep inputs small and valid within constraints."
+    ].filter(Boolean).join("\n");
+
+    const parsed = await callGeminiJson({ prompt, schema: TEST_CASE_SCHEMA, temperature: 0.4 });
+    const raw = Array.isArray(parsed.testCases) ? parsed.testCases : [];
+    const testCases = raw
+        .filter((t) => t && typeof t.input === "string" && t.input.trim())
+        .slice(0, 3)
+        .map((t, idx) => ({
+            label: cleanText(t.label, `Edge Case ${idx + 1}`, 60),
+            input: t.input.trim().slice(0, 1000)
+        }));
+
+    return testCases;
+}
+
+module.exports = {
+    analyzeCode,
+    getStepByStepHint,
+    explainUserCode,
+    debugUserCode,
+    generateTestCases
+};

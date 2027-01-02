@@ -1,8 +1,8 @@
 const pool = require("../config/db");
 
-// Lists problems from the database. All filters are optional.
+// Lists approved, visible problems from the database. All filters are optional.
 async function listProblems({ difficulty, topic, q } = {}) {
-    const conditions = [];
+    const conditions = ["is_hidden = FALSE", "is_approved = TRUE"];
     const values = [];
 
     if (difficulty) {
@@ -19,7 +19,7 @@ async function listProblems({ difficulty, topic, q } = {}) {
         conditions.push(`(title ILIKE $${i} OR description ILIKE $${i} OR topic ILIKE $${i})`);
     }
 
-    const where = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
+    const where = `WHERE ${conditions.join(" AND ")}`;
 
     const result = await pool.query(
         `SELECT id, slug, title, description, difficulty, topic, xp_reward
@@ -40,14 +40,14 @@ async function listProblems({ difficulty, topic, q } = {}) {
     }));
 }
 
-// Returns one problem with its visible examples, or null when the slug does not exist.
+// Returns one approved, visible problem with its visible examples, or null.
 async function getProblemBySlug(slug) {
     const result = await pool.query(
         `SELECT id, slug, title, description, difficulty, topic,
                 input_format, output_format, constraints, xp_reward,
                 starter_code, hints
          FROM problems
-         WHERE slug = $1
+         WHERE slug = $1 AND is_hidden = FALSE AND is_approved = TRUE
          LIMIT 1`,
         [slug]
     );

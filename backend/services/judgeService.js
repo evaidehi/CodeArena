@@ -332,9 +332,10 @@ async function runSample({ problem, code, language, customInput }) {
 
 // Runs code against every test case of the problem. Returns the real verdict.
 async function runJudge({ problem, code, language }) {
-    const program = buildProgram(problem.slug, language, code);
-    if (!program) {
-        throw makeError("UNSUPPORTED", "This problem does not have a real code checker yet.");
+    const wrapped = buildProgram(problem.slug, language, code);
+    const program = wrapped || String(code || "").replace(/\r\n/g, "\n");
+    if (!program.trim()) {
+        throw makeError("UNSUPPORTED", "Write some code first.");
     }
 
     const caseResult = await pool.query(
@@ -482,4 +483,56 @@ async function runJudge({ problem, code, language }) {
     };
 }
 
-module.exports = { runJudge, runSample };
+async function runRawProgramOnTests({ code, language, tests }) {
+    const program = String(code || "").replace(/\r\n/g, "\n");
+    if (!program.trim()) {
+        throw makeError("UNSUPPORTED", "Reference solution cannot be empty.");
+    }
+    if (!Array.isArray(tests) || tests.length === 0) {
+        throw makeError("UNSUPPORTED", "At least one test case is required.");
+    }
+
+    const languageIds = await resolveLanguageIds();
+    const languageId = languageIds[language];
+    if (!languageId) {
+        throw makeError("JUDGE_ERROR", `Judge0 does not support ${language} right now.`);
+    }
+
+    const results = await submitAndPollBatch(
+        tests.map((t) => ({
+            language_id: languageId,
+            source_code: program,
+            stdin: String(t.input || ""),
+            expected_output: String(t.output || ""),
+            cpu_time_limit: 2,
+            wall_time_limit: 5,
+            memory_limit: 128000
+        }))
+    );
+
+    let passed = 0;
+    let firstError = "";
+    results.forEach((res, idx) => {
+        const statusId = Number(res && res.status && res.status.id);
+        const errVerdict = verdictFromStatusId(statusId);
+        const out = normalizeOutput(res && res.stdout);
+        const exp = normalizeOutput(tests[idx].output);
+        if (!errVerdict && out === exp) {
+            passed += 1;
+        } else if (!firstError) {
+            const detail = firstLines(res?.compile_output || res?.stderr || res?.message, 200);
+            firstError = `Test #${idx + 1}: ${errVerdict || `Expected "${exp}", got "${out}"`}${detail ? ` (${detail})` : ""}`;
+        }
+    });
+
+    return {
+        passedAll: passed === tests.length,
+        passed,
+        total: tests.length,
+        summary: passed === tests.length
+            ? `Passed ${passed}/${tests.length} tests on Judge0.`
+            : `Failed (${passed}/${tests.length} passed). ${firstError}`
+    };
+}
+
+module.exports = { runJudge, runSample, runRawProgramOnTests };

@@ -6,7 +6,7 @@ const {
     unsaveProblem
 } = require("../services/problemService");
 const { analyzeCode } = require("../services/aiAnalysisService");
-const { saveSubmission } = require("../services/submissionService");
+const { saveSubmission, getEditorState, saveDraft } = require("../services/submissionService");
 const { runJudge, runSample } = require("../services/judgeService");
 
 const DIFFICULTIES = ["Easy", "Medium", "Hard"];
@@ -260,4 +260,43 @@ async function unsaveOne(req, res) {
     }
 }
 
-module.exports = { list, getOne, run, submit, listSaved, saveOne, unsaveOne };
+async function editorState(req, res) {
+    const slug = String(req.params.slug || "").trim().toLowerCase();
+    if (!slug || !/^[a-z0-9-]{1,120}$/.test(slug)) {
+        return res.status(400).json({ error: "Invalid problem name." });
+    }
+    try {
+        const problem = await getProblemBySlug(slug);
+        if (!problem) return res.status(404).json({ error: "Problem not found." });
+        const state = await getEditorState(req.user.id, problem.id);
+        return res.status(200).json(state);
+    } catch (error) {
+        console.error("Editor state error:", error.message);
+        return res.status(500).json({ error: "Could not load saved editor state." });
+    }
+}
+
+async function saveDraftOne(req, res) {
+    const slug = String(req.params.slug || "").trim().toLowerCase();
+    if (!slug || !/^[a-z0-9-]{1,120}$/.test(slug)) {
+        return res.status(400).json({ error: "Invalid problem name." });
+    }
+    const { language, code } = req.body || {};
+    if (!ALLOWED_LANGUAGES.includes(language)) {
+        return res.status(400).json({ error: "Unsupported language." });
+    }
+    if (typeof code !== "string" || code.length > MAX_CODE_LENGTH) {
+        return res.status(400).json({ error: "Invalid draft code." });
+    }
+    try {
+        const problem = await getProblemBySlug(slug);
+        if (!problem) return res.status(404).json({ error: "Problem not found." });
+        const result = await saveDraft({ userId: req.user.id, problemId: problem.id, language, code });
+        return res.status(200).json(result);
+    } catch (error) {
+        console.error("Save draft error:", error.message);
+        return res.status(500).json({ error: "Could not save draft." });
+    }
+}
+
+module.exports = { list, getOne, run, submit, listSaved, saveOne, unsaveOne, editorState, saveDraftOne };

@@ -7,8 +7,18 @@ import {
   clearAuth,
   getAuthSnapshot,
   getServerAuthSnapshot,
+  getStoredUser,
   subscribeAuth,
 } from "@/lib/auth";
+
+function getInitials(user) {
+  const name = (user?.fullName || user?.username || "C").trim();
+  const parts = name.split(/\s+/).filter(Boolean);
+  if (parts.length >= 2) {
+    return (parts[0][0] + parts[1][0]).toUpperCase();
+  }
+  return name.slice(0, 2).toUpperCase();
+}
 
 const navLinks = [
   { label: "Home", href: "/" },
@@ -27,11 +37,42 @@ export default function Navbar() {
     getAuthSnapshot,
     getServerAuthSnapshot
   );
+  const storedUser = useSyncExternalStore(subscribeAuth, getStoredUser, () => null);
+  const [theme, setTheme] = useState("dark");
   const [openMenuPath, setOpenMenuPath] = useState(null);
   const [openProfilePath, setOpenProfilePath] = useState(null);
   const profileMenuRef = useRef(null);
   const isMenuOpen = openMenuPath === pathname;
   const isProfileOpen = openProfilePath === pathname;
+
+  useEffect(() => {
+    const current = document.documentElement.getAttribute("data-theme");
+    if (current === "light" || current === "dark") {
+      setTheme(current);
+    } else {
+      try {
+        const saved = window.localStorage.getItem("codearena_theme");
+        if (saved === "light" || saved === "dark") setTheme(saved);
+      } catch {
+        // Ignore storage read errors
+      }
+    }
+  }, []);
+
+  function toggleTheme() {
+    const next = theme === "light" ? "dark" : "light";
+    setTheme(next);
+    document.documentElement.setAttribute("data-theme", next);
+    try {
+      window.localStorage.setItem("codearena_theme", next);
+    } catch {
+      // Ignore storage write errors
+    }
+    window.dispatchEvent(new Event("codearena-theme-change"));
+  }
+
+  const displayName = storedUser?.fullName || storedUser?.username || "Coder";
+  const initials = getInitials(storedUser);
 
   useEffect(() => {
     if (!isMenuOpen && !isProfileOpen) return;
@@ -169,8 +210,27 @@ export default function Navbar() {
           })}
         </ul>
 
-        {/* Right: Account options (desktop/tablet) */}
+        {/* Right: Theme toggle + Account options (desktop/tablet) */}
         <div className="hidden items-center gap-2 whitespace-nowrap text-[13px] md:flex lg:justify-self-end">
+          <button
+            type="button"
+            onClick={toggleTheme}
+            aria-label={theme === "light" ? "Switch to dark mode" : "Switch to light mode"}
+            title={theme === "light" ? "Switch to dark mode" : "Switch to light mode"}
+            className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-border bg-surface-secondary text-text-muted transition-colors hover:border-primary/50 hover:text-foreground"
+          >
+            {theme === "light" ? (
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="h-4 w-4" aria-hidden="true">
+                <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
+              </svg>
+            ) : (
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="h-4 w-4" aria-hidden="true">
+                <circle cx="12" cy="12" r="4" />
+                <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41" />
+              </svg>
+            )}
+          </button>
+
           {isLoggedIn ? (
             <div ref={profileMenuRef} className="relative">
               <button
@@ -183,9 +243,21 @@ export default function Navbar() {
                 aria-expanded={isProfileOpen}
                 aria-haspopup="menu"
                 aria-controls="profile-dropdown"
-                className={`${navLinkClass(pathname === "/profile" || isProfileOpen)} gap-1.5`}
+                className={`${navLinkClass(pathname === "/profile" || isProfileOpen)} gap-2`}
               >
-                <span>Profile</span>
+                <span className="flex h-6 w-6 shrink-0 items-center justify-center overflow-hidden rounded-full border border-border bg-surface-secondary text-[10px] font-bold text-foreground">
+                  {storedUser?.avatarUrl ? (
+                    /* eslint-disable-next-line @next/next/no-img-element */
+                    <img
+                      src={storedUser.avatarUrl}
+                      alt={displayName}
+                      className="h-full w-full object-cover"
+                    />
+                  ) : (
+                    initials
+                  )}
+                </span>
+                <span className="max-w-[110px] truncate">{displayName}</span>
                 <svg
                   viewBox="0 0 24 24"
                   fill="none"
@@ -216,6 +288,24 @@ export default function Navbar() {
                   >
                     View Profile
                   </Link>
+                  <Link
+                    href="/settings"
+                    role="menuitem"
+                    onClick={() => setOpenProfilePath(null)}
+                    className="flex w-full items-center rounded-lg px-3 py-2 text-xs font-medium text-foreground transition-colors hover:bg-surface-secondary"
+                  >
+                    Settings
+                  </Link>
+                  {storedUser?.role === "admin" && (
+                    <Link
+                      href="/admin"
+                      role="menuitem"
+                      onClick={() => setOpenProfilePath(null)}
+                      className="flex w-full items-center rounded-lg px-3 py-2 text-xs font-semibold text-secondary transition-colors hover:bg-surface-secondary"
+                    >
+                      Admin Panel
+                    </Link>
+                  )}
                   <div className="my-1 border-t border-border/70" />
                   <button
                     type="button"
@@ -326,19 +416,35 @@ export default function Navbar() {
             </ul>
 
             <div className="flex items-center gap-2 border-t border-border pt-3 text-sm">
+              <button
+                type="button"
+                onClick={toggleTheme}
+                aria-label={theme === "light" ? "Switch to dark mode" : "Switch to light mode"}
+                className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-border bg-surface-secondary text-text-muted hover:text-foreground"
+              >
+                {theme === "light" ? "🌙" : "☀️"}
+              </button>
               {isLoggedIn ? (
                 <>
                   <Link
                     href="/profile"
                     aria-current={pathname === "/profile" ? "page" : undefined}
                     onClick={() => setOpenMenuPath(null)}
-                    className={`flex flex-1 items-center justify-center rounded-md px-3 py-2 font-medium transition-colors duration-150 ${
+                    className={`flex flex-1 items-center justify-center gap-2 rounded-md px-3 py-2 font-medium transition-colors duration-150 ${
                       pathname === "/profile"
                         ? "bg-primary/15 font-semibold text-primary ring-1 ring-inset ring-primary/35"
                         : "border border-border bg-surface-secondary text-foreground hover:border-primary/50"
                     }`}
                   >
-                    Profile
+                    <span className="flex h-5 w-5 shrink-0 items-center justify-center overflow-hidden rounded-full border border-border bg-background text-[9px] font-bold">
+                      {storedUser?.avatarUrl ? (
+                        /* eslint-disable-next-line @next/next/no-img-element */
+                        <img src={storedUser.avatarUrl} alt={displayName} className="h-full w-full object-cover" />
+                      ) : (
+                        initials
+                      )}
+                    </span>
+                    <span className="truncate">{displayName}</span>
                   </Link>
                   <button
                     type="button"

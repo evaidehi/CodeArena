@@ -28,10 +28,12 @@ function publicUser(row) {
         username: row.username,
         fullName: row.full_name,
         email: row.email,
+        bio: row.bio || "",
         avatarUrl: row.avatar_url,
+        preferredLanguage: row.preferred_language || "javascript",
+        role: row.role || "user",
         xp: row.xp,
         level: row.level,
-        rating: row.rating,
         createdAt: row.created_at
     };
 }

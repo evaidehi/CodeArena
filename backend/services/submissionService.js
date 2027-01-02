@@ -1,8 +1,7 @@
 const pool = require("../config/db");
-
-function levelForXp(xp) {
-    return Math.floor(xp / 200) + 1;
-}
+const { levelForXp } = require("../config/xpConfig");
+const { ensureTodayDailyChallenge } = require("./dailyService");
+const { syncUserQuestsAndAchievements } = require("./questService");
 
 // Returns the date string shifted by some days, using UTC so day counts stay stable.
 function addDays(dateStr, days) {
@@ -30,7 +29,7 @@ async function saveSubmission({ userId, problem, code, language, isAccepted, sta
         const userResult = await client.query(
             `SELECT xp, current_streak, longest_streak,
                     to_char(last_active_date, 'YYYY-MM-DD') AS last_active,
-                    to_char(CURRENT_DATE, 'YYYY-MM-DD') AS today
+                    to_char((NOW() AT TIME ZONE 'Asia/Kolkata')::date, 'YYYY-MM-DD') AS today
              FROM users
              WHERE id = $1
              FOR UPDATE`,
@@ -64,27 +63,24 @@ async function saveSubmission({ userId, problem, code, language, isAccepted, sta
         );
 
         // XP is given only for the first accepted solve of a problem.
+        // Daily Challenge XP (40 XP) is claimed once via the Daily Quest so it is never given twice.
         let xpEarned = 0;
         let firstSolve = false;
 
         if (isAccepted) {
-            const existing = await client.query(
-                `SELECT id FROM xp_transactions
-                 WHERE user_id = $1 AND source_type = 'Problem' AND source_id = $2
-                 LIMIT 1`,
-                [userId, problem.id]
-            );
-
-            if (existing.rows.length === 0) {
-                firstSolve = true;
-                xpEarned = Math.max(0, Number(problem.xpReward) || 0);
-
-                if (xpEarned > 0) {
-                    await client.query(
-                        `INSERT INTO xp_transactions (user_id, amount, source_type, source_id, description)
-                         VALUES ($1, $2, 'Problem', $3, $4)`,
-                        [userId, xpEarned, problem.id, `Solved ${problem.title}`]
-                    );
+            const candidateXp = Math.max(0, Number(problem.xpReward) || 0);
+            if (candidateXp > 0) {
+                const txRes = await client.query(
+                    `INSERT INTO xp_transactions (user_id, amount, source_type, source_id, description)
+                     VALUES ($1, $2, 'Problem', $3, $4)
+                     ON CONFLICT (user_id, source_type, source_id) WHERE source_id IS NOT NULL
+                     DO NOTHING
+                     RETURNING id`,
+                    [userId, candidateXp, problem.id, `Solved ${problem.title}`]
+                );
+                if (txRes.rows.length > 0) {
+                    firstSolve = true;
+                    xpEarned += candidateXp;
                 }
             }
         }
@@ -92,28 +88,50 @@ async function saveSubmission({ userId, problem, code, language, isAccepted, sta
         const newXp = (Number(user.xp) || 0) + xpEarned;
         const newLevel = levelForXp(newXp);
 
-        // Streak counts active days: one per calendar date.
+        // Streak counts active days (Asia/Kolkata) on accepted submissions; a missed day resets current streak to 0/1.
         let currentStreak = Number(user.current_streak) || 0;
-
-        if (!user.last_active) {
-            currentStreak = 1;
-        } else if (user.last_active !== user.today) {
-            if (user.last_active === addDays(user.today, -1)) {
-                currentStreak += 1;
-            } else {
-                currentStreak = 1;
-            }
+        const activeTodayOrYesterday =
+            user.last_active === user.today || user.last_active === addDays(user.today, -1);
+        if (!activeTodayOrYesterday) {
+            currentStreak = 0;
         }
 
-        if (currentStreak < 1) currentStreak = 1;
+        let nextLastActive = user.last_active;
+        if (isAccepted) {
+            if (!user.last_active) {
+                currentStreak = 1;
+            } else if (user.last_active !== user.today) {
+                if (user.last_active === addDays(user.today, -1)) {
+                    currentStreak += 1;
+                } else {
+                    currentStreak = 1;
+                }
+            }
+            if (currentStreak < 1) currentStreak = 1;
+            nextLastActive = user.today;
+        }
+
         const longestStreak = Math.max(Number(user.longest_streak) || 0, currentStreak);
 
         await client.query(
             `UPDATE users
-             SET xp = $1, level = $2, current_streak = $3, longest_streak = $4,
-                 last_active_date = CURRENT_DATE, updated_at = CURRENT_TIMESTAMP
-             WHERE id = $5`,
-            [newXp, newLevel, currentStreak, longestStreak, userId]
+             SET xp = $1,
+                 level = $2,
+                 current_streak = $3,
+                 longest_streak = $4,
+                 last_active_date = COALESCE($5::date, last_active_date),
+                 preferred_language = $6,
+                 updated_at = CURRENT_TIMESTAMP
+             WHERE id = $7`,
+            [newXp, newLevel, currentStreak, longestStreak, nextLastActive || null, language, userId]
+        );
+
+        await client.query(
+            `INSERT INTO user_code_drafts (user_id, problem_id, language, code, updated_at)
+             VALUES ($1, $2, $3, $4, CURRENT_TIMESTAMP)
+             ON CONFLICT (user_id, problem_id, language)
+             DO UPDATE SET code = EXCLUDED.code, updated_at = CURRENT_TIMESTAMP`,
+            [userId, problem.id, language, code]
         );
 
         const counts = await client.query(
@@ -126,6 +144,10 @@ async function saveSubmission({ userId, problem, code, language, isAccepted, sta
         );
 
         await client.query("COMMIT");
+
+        await syncUserQuestsAndAchievements(userId).catch((err) => {
+            console.error("Sync quests/achievements error:", err.message);
+        });
 
         return {
             submission: {
@@ -158,7 +180,7 @@ async function getUserStats(userId) {
     const userResult = await pool.query(
         `SELECT xp, level, current_streak, longest_streak,
                 to_char(last_active_date, 'YYYY-MM-DD') AS last_active,
-                to_char(CURRENT_DATE, 'YYYY-MM-DD') AS today
+                to_char((NOW() AT TIME ZONE 'Asia/Kolkata')::date, 'YYYY-MM-DD') AS today
          FROM users
          WHERE id = $1
          LIMIT 1`,
@@ -181,11 +203,12 @@ async function getUserStats(userId) {
     );
 
     const activityResult = await pool.query(
-        `SELECT to_char(submitted_at::date, 'YYYY-MM-DD') AS day, COUNT(*)::int AS count
+        `SELECT to_char((submitted_at AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Kolkata')::date, 'YYYY-MM-DD') AS day,
+                COUNT(*)::int AS count
          FROM submissions
          WHERE user_id = $1
            AND contest_id IS NULL
-           AND submitted_at >= CURRENT_DATE - INTERVAL '364 days'
+           AND (submitted_at AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Kolkata')::date >= ((NOW() AT TIME ZONE 'Asia/Kolkata')::date - INTERVAL '364 days')
          GROUP BY 1
          ORDER BY 1 ASC`,
         [userId]
@@ -270,4 +293,57 @@ async function getSubmissionById(userId, submissionId) {
     };
 }
 
-module.exports = { saveSubmission, getUserStats, getUserSubmissions, getSubmissionById };
+async function getEditorState(userId, problemId) {
+    const [userRes, draftsRes, subsRes] = await Promise.all([
+        pool.query("SELECT preferred_language FROM users WHERE id = $1 LIMIT 1", [userId]),
+        pool.query(
+            `SELECT language, code
+             FROM user_code_drafts
+             WHERE user_id = $1 AND problem_id = $2`,
+            [userId, problemId]
+        ),
+        pool.query(
+            `SELECT DISTINCT ON (language) language, code
+             FROM submissions
+             WHERE user_id = $1 AND problem_id = $2 AND contest_id IS NULL
+             ORDER BY language, submitted_at DESC, id DESC`,
+            [userId, problemId]
+        )
+    ]);
+
+    const preferredLanguage = userRes.rows[0]?.preferred_language || "javascript";
+    const draftsByLang = {};
+    for (const r of draftsRes.rows) {
+        draftsByLang[r.language] = r.code;
+    }
+    const latestSubmissionsByLang = {};
+    for (const r of subsRes.rows) {
+        latestSubmissionsByLang[r.language] = r.code;
+    }
+
+    return { preferredLanguage, draftsByLang, latestSubmissionsByLang };
+}
+
+async function saveDraft({ userId, problemId, language, code }) {
+    await pool.query(
+        `INSERT INTO user_code_drafts (user_id, problem_id, language, code, updated_at)
+         VALUES ($1, $2, $3, $4, CURRENT_TIMESTAMP)
+         ON CONFLICT (user_id, problem_id, language)
+         DO UPDATE SET code = EXCLUDED.code, updated_at = CURRENT_TIMESTAMP`,
+        [userId, problemId, language, code]
+    );
+    await pool.query(
+        "UPDATE users SET preferred_language = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2",
+        [language, userId]
+    );
+    return { saved: true };
+}
+
+module.exports = {
+    saveSubmission,
+    getUserStats,
+    getUserSubmissions,
+    getSubmissionById,
+    getEditorState,
+    saveDraft
+};

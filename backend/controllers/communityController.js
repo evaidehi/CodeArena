@@ -4,7 +4,8 @@ const {
     createPost,
     deletePost,
     toggleLike,
-    addComment
+    addComment,
+    reportContent
 } = require("../services/communityService");
 
 function parseId(raw) {
@@ -125,4 +126,34 @@ async function comment(req, res) {
     }
 }
 
-module.exports = { list, create, remove, like, comment };
+async function reportPost(req, res) {
+    const postId = parseId(req.params.id);
+    if (!postId) return res.status(400).json({ error: "Invalid post id." });
+    const reason = typeof req.body?.reason === "string" ? req.body.reason.trim() : "Inappropriate content";
+    if (reason.length > 300) return res.status(400).json({ error: "Reason must be 300 characters or fewer." });
+    try {
+        const result = await reportContent({ reporterId: req.user.id, targetType: "post", targetId: postId, reason: reason || "Inappropriate content" });
+        return res.status(200).json(result);
+    } catch (error) {
+        if (error.code === "NOT_FOUND") return res.status(404).json({ error: error.message });
+        console.error("Report post error:", error.message);
+        return res.status(500).json({ error: "Could not submit report." });
+    }
+}
+
+async function reportComment(req, res) {
+    const commentId = parseId(req.params.id);
+    if (!commentId) return res.status(400).json({ error: "Invalid comment id." });
+    const reason = typeof req.body?.reason === "string" ? req.body.reason.trim() : "Inappropriate content";
+    if (reason.length > 300) return res.status(400).json({ error: "Reason must be 300 characters or fewer." });
+    try {
+        const result = await reportContent({ reporterId: req.user.id, targetType: "comment", targetId: commentId, reason: reason || "Inappropriate content" });
+        return res.status(200).json(result);
+    } catch (error) {
+        if (error.code === "NOT_FOUND") return res.status(404).json({ error: error.message });
+        console.error("Report comment error:", error.message);
+        return res.status(500).json({ error: "Could not submit report." });
+    }
+}
+
+module.exports = { list, create, remove, like, comment, reportPost, reportComment };
